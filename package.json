@@ -32,9 +32,11 @@
     "deploy:cloudflare": "npm run build && wrangler deploy --env=\"\"",
     "start": "node dist-server/index.js",
     "test:e2e:ci": "playwright test --project=chromium --project=webkit",
-    "test:docker": "node scripts/check-container.mjs"
+    "test:docker": "node scripts/check-container.mjs",
+    "agent:mcp": "node dist-server/agent/mcp-stdio.js"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@simplewebauthn/browser": "^14.0.0",
     "@simplewebauthn/server": "^14.0.3",
     "@xmldom/xmldom": "^0.9.12",

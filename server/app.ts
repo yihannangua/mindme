@@ -25,6 +25,8 @@ import type { ServerConfig } from './config'
 import { ServerDatabase } from './database'
 import { PasskeyService } from './passkeys'
 import { PersonalSpace } from './space'
+import { AgentService } from './agent/service'
+import { AgentHttp } from './agent/routes'
 import { APP_VERSION } from '../src/version'
 function cookieHeaders(cookies: string[]) {
   const headers = new Headers()
@@ -48,6 +50,8 @@ export function createMindmeServer(
   const database = new ServerDatabase(config.database),
     space = new PersonalSpace(database),
     passkeys = new PasskeyService(database, config.origin),
+    agent = new AgentService(database, { enabled: config.agentReadonly }),
+    agentHttp = new AgentHttp(agent),
     sockets = new Map<WebSocket, Session>()
   const ws = new WebSocketServer({ noServer: true, maxPayload: 4096 })
   let closing = false
@@ -120,7 +124,7 @@ export function createMindmeServer(
           ok: !closing,
           version: APP_VERSION,
           schemaVersion: 1,
-          capabilities: { nodeStyleFields: true },
+          capabilities: { nodeStyleFields: true, agentReadonly: config.agentReadonly },
           backend: 'node-sqlite',
           migrationReady: migrationReady(),
         },
@@ -162,6 +166,8 @@ export function createMindmeServer(
         googleClientId: config.authMode === 'google' ? config.GOOGLE_CLIENT_ID : undefined,
         subject: valid ? session!.sub : undefined,
         csrf: valid ? session!.csrf : undefined,
+        agentReadonly: config.agentReadonly,
+        devLogin: config.authMode === 'google' && devAllowed(request, config),
         serverTime: Date.now(),
       })
     if (config.authMode === 'passkey' && pathname.startsWith('/auth/passkey/')) {
@@ -298,9 +304,14 @@ export function createMindmeServer(
         ]),
       )
     }
+    // 机器只读入口只接受独立 bearer 凭据，先于用户会话校验处理。
+    if (pathname === '/api/agent/read' || pathname.startsWith('/api/agent/read-requests/'))
+      return config.agentReadonly ? agentHttp.machine(request) : json({ error: '接口不存在' }, 404)
     if (!valid || !session) return json({ error: '请先登录' }, 401)
     if (request.method !== 'GET' && !validCsrf(request, session))
       return json({ error: '请求来源或 CSRF 校验失败' }, 403)
+    if (config.agentReadonly && pathname.startsWith('/api/agent/'))
+      return agentHttp.user(request, session)
     if (pathname === '/auth/logout' && request.method === 'POST') {
       space.revoke(session)
       const refreshToken = readRefreshToken(request)
@@ -435,6 +446,7 @@ export function createMindmeServer(
   const jobs = setInterval(() => {
     try {
       if (migrationReady()) space.runJobs()
+      agent.purge()
       for (const [socket, session] of sockets)
         if (!space.validSession(session)) socket.close(1008, '会话已过期')
     } catch {

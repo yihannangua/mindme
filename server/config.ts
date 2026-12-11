@@ -9,6 +9,8 @@ export interface ServerConfig extends AuthConfig {
   development: boolean
   migrationRequired: boolean
   authMode: 'google' | 'passkey'
+  /** 只读 Agent 入口默认关闭，须显式开启后再接入外部客户端。 */
+  agentReadonly: boolean
 }
 export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const origin = new URL(env.PUBLIC_ORIGIN ?? 'http://localhost:3180')
@@ -33,6 +35,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
     development,
     migrationRequired: env.MIGRATION_REQUIRED === 'true',
     authMode: env.AUTH_MODE === 'passkey' ? 'passkey' : 'google',
+    agentReadonly: env.AGENT_READONLY === 'true',
     GOOGLE_CLIENT_ID: env.GOOGLE_CLIENT_ID,
     ALLOWED_GOOGLE_EMAIL: env.ALLOWED_GOOGLE_EMAIL,
     ALLOWED_GOOGLE_SUB: env.ALLOWED_GOOGLE_SUB || undefined,

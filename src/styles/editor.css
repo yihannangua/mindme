@@ -2287,3 +2287,115 @@ button.primary:hover {
     scroll-behavior: auto !important;
   }
 }
+
+/* Agent 只读连接管理 */
+.agent-card {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 14px 16px;
+  margin-bottom: 14px;
+  background: #fff;
+}
+.agent-card h3 {
+  font-size: 13px;
+  margin: 0 0 10px;
+}
+.agent-card input[type='text'],
+.agent-card input:not([type]),
+.agent-card select {
+  width: 100%;
+  margin-bottom: 10px;
+}
+.agent-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+}
+.agent-row .field-label {
+  margin-bottom: 0;
+}
+.agent-check {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  font-size: 12px;
+  color: #5c6d78;
+  margin: 4px 0 12px;
+}
+.agent-map-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  max-height: 180px;
+  overflow: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  margin-bottom: 12px;
+}
+.agent-map-item {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 12px;
+}
+.agent-credential {
+  border-color: var(--green);
+  background: #f4faf7;
+}
+.agent-token {
+  display: block;
+  padding: 10px;
+  border: 1px dashed var(--line);
+  border-radius: 6px;
+  background: #fff;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  user-select: all;
+  margin: 8px 0;
+}
+.agent-approval,
+.agent-connection {
+  border-top: 1px solid #eef1f3;
+  padding: 10px 0;
+}
+.agent-approval:first-of-type,
+.agent-connection:first-of-type {
+  border-top: none;
+  padding-top: 0;
+}
+.agent-approval p,
+.agent-connection p {
+  margin: 0 0 6px;
+  font-size: 12px;
+}
+.agent-log {
+  list-style: none;
+  margin: 8px 0 12px;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+  max-height: 220px;
+  overflow: auto;
+}
+.agent-log li {
+  display: grid;
+  grid-template-columns: 108px minmax(0, 120px) minmax(0, 1fr) 56px;
+  gap: 8px;
+  font-size: 11px;
+  color: #5c6d78;
+}
+.agent-result {
+  font-weight: 600;
+}
+.agent-result.ok {
+  color: var(--green);
+}
+.agent-result.denied,
+.agent-result.error {
+  color: var(--red);
+}
+.agent-result.pending {
+  color: #a2792f;
+}

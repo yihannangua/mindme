@@ -1,0 +1,717 @@
+import { loadState } from '../../shared/state'
+import type { ServerState } from '../../src/sync/protocol'
+import type { ServerDatabase } from '../database'
+import {
+  AGENT_ACTIONS,
+  AGENT_LIMITS,
+  AgentLimitError,
+  AgentStore,
+  type AgentAction,
+  type AgentConnection,
+  type AgentPermit,
+} from './store'
+import {
+  AgentQueryError,
+  getMapBatch,
+  getMapOutline,
+  getSubtree,
+  listMaps,
+  searchNodes,
+  visibleMaps,
+  type AuthorizedScope,
+  type PageInfo,
+} from './queries'
+
+export interface AgentHttpResult {
+  status: number
+  body: unknown
+  headers?: Record<string, string>
+}
+
+const ACTIONS = new Set<string>(AGENT_ACTIONS)
+const actionParams: Record<AgentAction, readonly string[]> = {
+  mindme_list_maps: ['limit', 'cursor'],
+  mindme_search_nodes: ['keyword', 'mapId', 'limit', 'cursor'],
+  mindme_get_subtree: ['mapId', 'nodeId', 'depth', 'limit'],
+  mindme_get_map_outline: ['mapId', 'depth', 'limit'],
+  mindme_get_map_batch: ['mapId', 'limit', 'cursor', 'fields'],
+}
+const REQUEST_KEYS = ['apiVersion', 'requestId', 'action', 'params', 'permitId', 'reason']
+const CLIENT_TYPES = ['pi', 'codex', 'dsh', 'other']
+const safeRequestId = (value: unknown): value is string =>
+  typeof value === 'string' && /^[a-zA-Z0-9_-]{8,100}$/.test(value)
+const safeMapId = (value: unknown): value is string =>
+  typeof value === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(value)
+
+class InvalidRequest extends Error {}
+
+function invalid(message: string): never {
+  throw new InvalidRequest(message)
+}
+function plainObject(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
+}
+function strictKeys(value: Record<string, unknown>, allowed: readonly string[], label: string) {
+  for (const key of Object.keys(value)) if (!allowed.includes(key)) invalid(`${label} 包含未知字段`)
+}
+function optionalInt(value: unknown, min: number, max: number, label: string) {
+  if (value === undefined || value === null) return undefined
+  const number = Number(value)
+  if (!Number.isInteger(number) || number < min || number > max) invalid(`${label} 不合法`)
+  return number
+}
+function optionalId(value: unknown, label: string) {
+  if (value === undefined || value === null) return undefined
+  if (!safeMapId(value)) invalid(`${label} 不合法`)
+  return value
+}
+
+/**
+ * 只读 Agent 的授权与读取服务。
+ * 只通过独立 bearer 凭据识别连接，不使用浏览器 Cookie、Passkey 或恢复码。
+ */
+export class AgentService {
+  readonly store: AgentStore
+  private readonly rate = new Map<string, number[]>()
+  constructor(
+    private readonly database: ServerDatabase,
+    private readonly options: { enabled: boolean; pepper?: string; now?: () => number } = {
+      enabled: false,
+    },
+  ) {
+    this.store = new AgentStore(database, { pepper: options.pepper })
+  }
+  get enabled() {
+    return this.options.enabled
+  }
+  private now() {
+    return this.options.now?.() ?? Date.now()
+  }
+  purge() {
+    if (this.enabled) this.store.purge(this.now())
+  }
+  /** 每次请求都重新检查连接状态、有效期与空间身份；撤销后旧凭据立即失效。 */
+  authenticate(
+    header: string | null,
+  ): { connection: AgentConnection } | { error: AgentHttpResult } {
+    if (!this.enabled)
+      return { error: { status: 404, body: { error: '接口不存在', code: 'AGENT_DISABLED' } } }
+    const token = header?.startsWith('Bearer ') ? header.slice(7).trim() : null
+    if (!token) return { error: { status: 401, body: { error: '凭据无效', code: 'UNAUTHORIZED' } } }
+    const connection = this.store.connectionByToken(token)
+    if (!connection)
+      return { error: { status: 401, body: { error: '凭据无效', code: 'UNAUTHORIZED' } } }
+    const now = this.now(),
+      subject = this.database.readMeta('subject')
+    if (connection.subject !== subject || connection.revokedAt !== null)
+      return { error: { status: 401, body: { error: '凭据无效', code: 'UNAUTHORIZED' } } }
+    if (connection.expiresAt !== null && connection.expiresAt <= now)
+      return { error: { status: 401, body: { error: '凭据已过期', code: 'EXPIRED' } } }
+    if (!connection.permissions.includes('read'))
+      return { error: { status: 403, body: { error: '权限不足', code: 'FORBIDDEN' } } }
+    return { connection }
+  }
+  private rateLimited(connectionId: string, now: number) {
+    const windowStart = now - 60_000
+    const hits = (this.rate.get(connectionId) ?? []).filter((at) => at > windowStart)
+    if (hits.length >= AGENT_LIMITS.requestsPerMinute) {
+      this.rate.set(connectionId, hits)
+      return true
+    }
+    hits.push(now)
+    this.rate.set(connectionId, hits)
+    return false
+  }
+  private connectionScope(connection: AgentConnection, state: ServerState): AuthorizedScope {
+    return {
+      mode: connection.scopeMode === 'all' ? 'all' : 'maps',
+      mapIds: connection.mapIds,
+    }
+  }
+  private permitScope(
+    connection: AgentConnection,
+    permit: AgentPermit | null,
+    state: ServerState,
+  ): AuthorizedScope {
+    const base = this.connectionScope(connection, state)
+    if (!permit || permit.scopeMode === 'all') return base
+    const allowed = new Set(
+      permit.mapIds.filter((mapId) => base.mode === 'all' || base.mapIds.includes(mapId)),
+    )
+    return { mode: 'maps', mapIds: [...allowed] }
+  }
+  private pickPermit(
+    connection: AgentConnection,
+    request: { requestId: string; action: AgentAction; paramsHash: string; mapId?: string },
+    state: ServerState,
+    now: number,
+  ) {
+    const permits = this.store.validPermits(connection.id, now)
+    const candidates = permits.filter((permit) => {
+      if (!permit.actions.includes(request.action)) return false
+      if (permit.kind === 'once')
+        return permit.requestId === request.requestId && permit.paramsHash === request.paramsHash
+      if (permit.scopeMode === 'maps') {
+        const scoped = this.permitScope(connection, permit, state)
+        if (!request.mapId) return false
+        return scoped.mapIds.includes(request.mapId)
+      }
+      return true
+    })
+    // 单次许可优先于任务许可，避免用户明确批准的单次请求被旧任务许可掩盖。
+    return (
+      candidates.sort((a, b) =>
+        a.kind === b.kind ? b.createdAt - a.createdAt : a.kind === 'once' ? -1 : 1,
+      )[0] ?? null
+    )
+  }
+  private runQuery(
+    state: ServerState,
+    scope: AuthorizedScope,
+    action: AgentAction,
+    params: Record<string, unknown>,
+    position: unknown,
+  ): { data: unknown; page: PageInfo } {
+    switch (action) {
+      case 'mindme_list_maps':
+        return listMaps(state, scope, {
+          limit: optionalInt(params.limit, 1, 100, 'limit'),
+          position,
+        })
+      case 'mindme_search_nodes':
+        return searchNodes(state, scope, {
+          keyword: params.keyword,
+          mapId: params.mapId,
+          limit: optionalInt(params.limit, 1, 50, 'limit'),
+          offset: Number(position ?? 0),
+        })
+      case 'mindme_get_subtree':
+        return getSubtree(state, scope, {
+          mapId: params.mapId,
+          nodeId: params.nodeId,
+          depth: optionalInt(params.depth, 0, 8, 'depth'),
+          limit: optionalInt(params.limit, 1, 500, 'limit'),
+        })
+      case 'mindme_get_map_outline':
+        return getMapOutline(state, scope, {
+          mapId: params.mapId,
+          depth: optionalInt(params.depth, 1, 4, 'depth'),
+          limit: optionalInt(params.limit, 1, 500, 'limit'),
+        })
+      case 'mindme_get_map_batch':
+        return getMapBatch(state, scope, {
+          mapId: params.mapId,
+          limit: optionalInt(params.limit, 1, 200, 'limit'),
+          offset: Number(position ?? 0),
+          fields: params.fields,
+        })
+    }
+  }
+  /** Agent 读取入口：严格校验字段，无有效许可时只创建待确认句柄，不返回任何脑图内容。 */
+  read(connection: AgentConnection, body: unknown): AgentHttpResult {
+    const now = this.now()
+    if (this.rateLimited(connection.id, now))
+      return {
+        status: 429,
+        body: { error: '请求过于频繁', code: 'RATE_LIMITED' },
+        headers: { 'retry-after': '60' },
+      }
+    let requestId = ''
+    try {
+      if (!plainObject(body)) invalid('请求体必须是对象')
+      strictKeys(body, REQUEST_KEYS, '请求')
+      if (body.apiVersion !== 1) invalid('apiVersion 必须是 1')
+      if (!safeRequestId(body.requestId)) invalid('requestId 不合法')
+      requestId = body.requestId
+      if (typeof body.action !== 'string' || !ACTIONS.has(body.action)) invalid('action 不被允许')
+      const action = body.action as AgentAction
+      if (!plainObject(body.params)) invalid('params 必须是对象')
+      const params = body.params
+      strictKeys(params, actionParams[action], 'params')
+      if (typeof body.reason === 'string' && body.reason.length > 200) invalid('reason 过长')
+      if (body.permitId !== undefined && !safeRequestId(body.permitId)) invalid('permitId 不合法')
+      if (params.cursor !== undefined && typeof params.cursor !== 'string') invalid('cursor 不合法')
+      if (action === 'mindme_search_nodes' && typeof params.keyword !== 'string')
+        invalid('缺少搜索词')
+      if (action === 'mindme_search_nodes' && (params.keyword as string).length > 100)
+        invalid('搜索词过长')
+      if (
+        ['mindme_get_subtree', 'mindme_get_map_outline', 'mindme_get_map_batch'].includes(action) &&
+        !safeMapId(params.mapId)
+      )
+        invalid('缺少 mapId')
+      if (action === 'mindme_get_subtree' && !safeMapId(params.nodeId)) invalid('缺少 nodeId')
+      if (params.mapId !== undefined && !safeMapId(params.mapId)) invalid('mapId 不合法')
+      if (params.nodeId !== undefined && !safeMapId(params.nodeId)) invalid('nodeId 不合法')
+      if (
+        params.fields !== undefined &&
+        (!Array.isArray(params.fields) ||
+          params.fields.length > 8 ||
+          params.fields.some((field) => typeof field !== 'string'))
+      )
+        invalid('fields 不合法')
+      const { cursor, ...queryParams } = params
+      const paramsHash = this.store.paramsDigest({ action, params: queryParams })
+      const state = loadState(this.database.sql)
+      const mapId = typeof queryParams.mapId === 'string' ? queryParams.mapId : undefined
+      const baseScope = this.connectionScope(connection, state)
+      if (mapId && baseScope.mode === 'maps' && !baseScope.mapIds.includes(mapId)) {
+        this.store.recordAccess({
+          subject: connection.subject,
+          connectionId: connection.id,
+          action,
+          target: mapId,
+          result: 'denied',
+          at: now,
+        })
+        return { status: 404, body: { error: '目标不存在或不可见', code: 'NOT_FOUND' } }
+      }
+      let permit: AgentPermit | null = null
+      if (connection.confirmMode === 'confirm') {
+        permit = this.pickPermit(connection, { requestId, action, paramsHash, mapId }, state, now)
+        if (!permit) {
+          // 已消费的单次许可不能凭同一 requestId 重复领取结果。
+          const existing = this.store.requestById(connection.id, requestId)
+          if (existing && existing.status === 'granted') {
+            this.store.recordAccess({
+              subject: connection.subject,
+              connectionId: connection.id,
+              action,
+              target: mapId ?? '',
+              result: 'denied',
+              at: now,
+            })
+            return {
+              status: 409,
+              body: { error: '该请求的许可已使用，请使用新的 requestId', code: 'PERMIT_CONSUMED' },
+            }
+          }
+          const request = this.store.createRequest({
+            connectionId: connection.id,
+            requestId,
+            action,
+            params: queryParams,
+            paramsHash,
+            now,
+          })
+          this.store.recordAccess({
+            subject: connection.subject,
+            connectionId: connection.id,
+            action,
+            target: mapId ?? '',
+            result: 'pending',
+            at: now,
+          })
+          return {
+            status: 202,
+            body: {
+              apiVersion: 1,
+              requestId,
+              status: request.status,
+              approval: {
+                id: request.id,
+                expiresAt: request.expiresAt,
+                connectionName: connection.name,
+              },
+              message: '等待用户在 Mindme 确认本次读取，确认前不会返回脑图内容',
+              retryAfterSeconds: 3,
+            },
+            headers: { 'retry-after': '3' },
+          }
+        }
+      }
+      const result = this.database.transaction(() => {
+        const fresh = this.store.getConnection(connection.id)
+        const current = this.now()
+        if (
+          !fresh ||
+          fresh.revokedAt !== null ||
+          (fresh.expiresAt !== null && fresh.expiresAt <= current) ||
+          fresh.subject !== connection.subject ||
+          fresh.authGen !== connection.authGen
+        )
+          return { denied: true as const }
+        if (
+          permit &&
+          permit.kind === 'once' &&
+          !this.store.consumePermitChecked(permit.id, current)
+        )
+          return { consumed: true as const }
+        const snapshot = loadState(this.database.sql)
+        const scope = this.permitScope(fresh, permit, snapshot)
+        const queryHash = this.store.paramsDigest({
+          action,
+          params: queryParams,
+          scope: scope.mode === 'all' ? ['*'] : [...scope.mapIds].sort(),
+        })
+        let position: unknown = null
+        if (typeof cursor === 'string') {
+          const payload = this.store.verifyCursor(cursor)
+          if (
+            !payload ||
+            payload.conn !== fresh.id ||
+            payload.gen !== fresh.authGen ||
+            payload.query !== queryHash ||
+            payload.seq !== snapshot.seq ||
+            payload.exp <= current
+          )
+            return { stale: true as const }
+          position = payload.pos
+        }
+        const outcome = this.runQuery(snapshot, scope, action, queryParams, position)
+        if (outcome.page.nextCursor && !outcome.page.truncated) {
+          const nextCursor = this.store.signCursor({
+            conn: fresh.id,
+            gen: fresh.authGen,
+            query: queryHash,
+            seq: snapshot.seq,
+            pos: outcome.page.nextPosition,
+            exp: current + 5 * 60 * 1000,
+          })
+          return {
+            ...outcome,
+            nextCursor,
+            version: this.store.versionToken(fresh.id, snapshot.seq),
+            target: mapId ?? '',
+          }
+        }
+        return {
+          ...outcome,
+          nextCursor: null,
+          version: this.store.versionToken(fresh.id, snapshot.seq),
+          target: mapId ?? '',
+        }
+      })
+      if ('denied' in result) {
+        this.store.recordAccess({
+          subject: connection.subject,
+          connectionId: connection.id,
+          action,
+          target: mapId ?? '',
+          result: 'denied',
+          at: now,
+        })
+        return { status: 401, body: { error: '凭据已失效', code: 'UNAUTHORIZED' } }
+      }
+      if ('consumed' in result) {
+        this.store.recordAccess({
+          subject: connection.subject,
+          connectionId: connection.id,
+          action,
+          target: mapId ?? '',
+          result: 'denied',
+          at: now,
+        })
+        return {
+          status: 409,
+          body: { error: '该请求的许可已使用，请使用新的 requestId', code: 'PERMIT_CONSUMED' },
+        }
+      }
+      if ('stale' in result) {
+        this.store.recordAccess({
+          subject: connection.subject,
+          connectionId: connection.id,
+          action,
+          target: mapId ?? '',
+          result: 'denied',
+          at: now,
+        })
+        return {
+          status: 409,
+          body: { error: '读取版本或游标已失效，请重新读取', code: 'CURSOR_STALE' },
+        }
+      }
+      this.store.touched(connection.id, now)
+      this.store.recordAccess({
+        subject: connection.subject,
+        connectionId: connection.id,
+        action,
+        target: result.target,
+        result: 'ok',
+        at: now,
+      })
+      return {
+        status: 200,
+        body: {
+          apiVersion: 1,
+          requestId,
+          action,
+          source: 'server-synced',
+          data: result.data,
+          version: result.version,
+          generatedAt: now,
+          page: {
+            nextCursor: result.nextCursor,
+            complete: result.page.complete,
+            truncated: result.page.truncated,
+            ...(result.page.truncation ? { truncation: result.page.truncation } : {}),
+          },
+        },
+      }
+    } catch (error) {
+      if (error instanceof InvalidRequest)
+        return { status: 400, body: { error: error.message, code: 'INVALID_REQUEST' } }
+      if (error instanceof AgentQueryError)
+        return {
+          status: error.code === 'not_found' ? 404 : error.code === 'too_large' ? 413 : 409,
+          body: {
+            error: error.code === 'not_found' ? '目标不存在或不可见' : error.message,
+            code: error.code === 'not_found' ? 'NOT_FOUND' : 'INVALID_REQUEST',
+          },
+        }
+      if (error instanceof AgentLimitError)
+        return {
+          status: 429,
+          body: { error: error.message, code: 'TOO_MANY_REQUESTS' },
+          headers: { 'retry-after': '60' },
+        }
+      this.store.recordAccess({
+        subject: connection.subject,
+        connectionId: connection.id,
+        action: 'unknown',
+        target: '',
+        result: 'error',
+        at: now,
+      })
+      return { status: 400, body: { error: '请求处理失败', code: 'INVALID_REQUEST' } }
+    } finally {
+      void requestId
+    }
+  }
+  /** 轮询只返回状态，不返回内容；也不能代替用户做决定。 */
+  requestStatus(connection: AgentConnection, requestId: string): AgentHttpResult {
+    if (!safeRequestId(requestId))
+      return { status: 400, body: { error: '请求标识不合法', code: 'INVALID_REQUEST' } }
+    this.store.expireRequests(this.now())
+    const request = this.store.requestById(connection.id, requestId)
+    if (!request) return { status: 404, body: { error: '请求不存在', code: 'NOT_FOUND' } }
+    return {
+      status: 200,
+      body: {
+        apiVersion: 1,
+        requestId: request.requestId,
+        status: request.status,
+        expiresAt: request.expiresAt,
+        decidedAt: request.decidedAt,
+        retryAfterSeconds: request.status === 'pending' ? 3 : 0,
+      },
+    }
+  }
+  createConnection(subject: string, body: unknown): AgentHttpResult {
+    try {
+      if (!plainObject(body)) invalid('请求体必须是对象')
+      strictKeys(
+        body,
+        [
+          'name',
+          'clientType',
+          'scopeMode',
+          'mapIds',
+          'confirmMode',
+          'expiresInDays',
+          'acknowledgeExternal',
+        ],
+        '请求',
+      )
+      const name = typeof body.name === 'string' ? body.name.trim() : ''
+      if (!name || name.length > 60) invalid('连接名称必须为 1–60 个字符')
+      if (typeof body.clientType !== 'string' || !CLIENT_TYPES.includes(body.clientType))
+        invalid('客户端类型不合法')
+      if (body.scopeMode !== 'specific' && body.scopeMode !== 'all')
+        invalid('必须主动选择指定脑图或全部脑图')
+      if (body.confirmMode !== 'direct' && body.confirmMode !== 'confirm')
+        invalid('读取确认方式不合法')
+      if (body.acknowledgeExternal !== true)
+        invalid('必须确认脑图内容可能发送到外部 Agent 或模型服务')
+      let expiresInDays: number | null = null
+      if (body.expiresInDays !== undefined && body.expiresInDays !== null) {
+        const days = optionalInt(body.expiresInDays, 1, 365, 'expiresInDays')
+        if (days === undefined) invalid('有效期不合法')
+        expiresInDays = days
+      }
+      let mapIds: string[] = []
+      if (body.scopeMode === 'specific') {
+        if (!Array.isArray(body.mapIds) || body.mapIds.length < 1 || body.mapIds.length > 50)
+          invalid('指定范围必须选择 1–50 个脑图')
+        if (!body.mapIds.every((mapId) => safeMapId(mapId))) invalid('脑图标识不合法')
+        mapIds = [...new Set(body.mapIds as string[])]
+        const state = loadState(this.database.sql)
+        const existing = new Set(
+          visibleMaps(state, { mode: 'all', mapIds: [] }).map((map) => map.id),
+        )
+        if (mapIds.some((mapId) => !existing.has(mapId))) invalid('选择的脑图不存在或已在回收站')
+      } else if (body.mapIds !== undefined && (!Array.isArray(body.mapIds) || body.mapIds.length))
+        invalid('全部脑图范围不能预选具体脑图')
+      const now = this.now()
+      const { connection, token } = this.store.createConnection({
+        subject,
+        name,
+        clientType: body.clientType,
+        scopeMode: body.scopeMode,
+        mapIds,
+        confirmMode: body.confirmMode,
+        expiresAt: expiresInDays === null ? null : now + expiresInDays * 86400000,
+        now,
+      })
+      return {
+        status: 201,
+        body: {
+          connection: this.publicConnection(connection),
+          credential: token,
+          notice: '凭据只显示一次，请保存到客户端的安全存储；Mindme 不保存原文。',
+        },
+      }
+    } catch (error) {
+      if (error instanceof InvalidRequest)
+        return { status: 400, body: { error: error.message, code: 'INVALID_REQUEST' } }
+      return { status: 400, body: { error: '创建连接失败', code: 'INVALID_REQUEST' } }
+    }
+  }
+  publicConnection(connection: AgentConnection) {
+    return {
+      id: connection.id,
+      name: connection.name,
+      clientType: connection.clientType,
+      scopeMode: connection.scopeMode,
+      mapIds: connection.mapIds,
+      confirmMode: connection.confirmMode,
+      permissions: connection.permissions,
+      createdAt: connection.createdAt,
+      expiresAt: connection.expiresAt,
+      lastUsedAt: connection.lastUsedAt,
+      status:
+        connection.revokedAt !== null
+          ? 'revoked'
+          : connection.expiresAt !== null && connection.expiresAt <= this.now()
+            ? 'expired'
+            : 'active',
+      revokedAt: connection.revokedAt,
+    }
+  }
+  listConnections(subject: string): AgentHttpResult {
+    return {
+      status: 200,
+      body: {
+        connections: this.store
+          .listConnections(subject)
+          .map((connection) => this.publicConnection(connection)),
+      },
+    }
+  }
+  revokeConnection(subject: string, connectionId: string): AgentHttpResult {
+    const revoked = this.store.revokeConnection(connectionId, subject, this.now())
+    if (!revoked) return { status: 404, body: { error: '连接不存在', code: 'NOT_FOUND' } }
+    return { status: 200, body: { ok: true } }
+  }
+  approvals(subject: string): AgentHttpResult {
+    const requests = this.store.pendingRequests(subject, this.now()).map((request) => ({
+      id: request.id,
+      requestId: request.requestId,
+      connectionId: request.connectionId,
+      connectionName: request.connectionName,
+      clientType: request.clientType,
+      action: request.action,
+      params: request.params,
+      target:
+        typeof request.params.mapId === 'string'
+          ? { mapId: request.params.mapId, nodeId: request.params.nodeId ?? null }
+          : null,
+      createdAt: request.createdAt,
+      expiresAt: request.expiresAt,
+    }))
+    return { status: 200, body: { approvals: requests } }
+  }
+  decide(subject: string, requestId: string, body: unknown): AgentHttpResult {
+    try {
+      if (!plainObject(body)) invalid('请求体必须是对象')
+      strictKeys(body, ['decision', 'mapIds', 'actions', 'minutes'], '请求')
+      if (!['once', 'task', 'deny'].includes(body.decision as string)) invalid('审批决定不合法')
+      let mapIds: string[] | undefined
+      if (body.mapIds !== undefined) {
+        if (
+          !Array.isArray(body.mapIds) ||
+          body.mapIds.length > 50 ||
+          !body.mapIds.every((id) => safeMapId(id))
+        )
+          invalid('授权范围不合法')
+        mapIds = [...new Set(body.mapIds as string[])]
+      }
+      let actions: AgentAction[] | undefined
+      if (body.actions !== undefined) {
+        if (
+          !Array.isArray(body.actions) ||
+          body.actions.length > AGENT_ACTIONS.length ||
+          !body.actions.every((action) => typeof action === 'string' && ACTIONS.has(action))
+        )
+          invalid('授权操作不合法')
+        actions = body.actions as AgentAction[]
+      }
+      const minutes = optionalInt(body.minutes, 1, 15, 'minutes')
+      const result = this.store.decideRequest(
+        {
+          requestId,
+          subject,
+          decision: body.decision as 'once' | 'task' | 'deny',
+          mapIds,
+          actions,
+          minutes,
+        },
+        this.now(),
+      )
+      if (!result) return { status: 404, body: { error: '待确认请求不存在', code: 'NOT_FOUND' } }
+      if (result.request.status === 'pending')
+        return {
+          status: 409,
+          body: { error: '请求已过期或连接已失效', code: 'REQUEST_UNAVAILABLE' },
+        }
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          request: {
+            requestId: result.request.requestId,
+            status: result.request.status,
+            decidedAt: result.request.decidedAt,
+          },
+          permit: result.permit
+            ? {
+                kind: result.permit.kind,
+                scopeMode: result.permit.scopeMode,
+                mapIds: result.permit.mapIds,
+                actions: result.permit.actions,
+                expiresAt: result.permit.expiresAt,
+              }
+            : null,
+        },
+      }
+    } catch (error) {
+      if (error instanceof InvalidRequest)
+        return { status: 400, body: { error: error.message, code: 'INVALID_REQUEST' } }
+      return { status: 400, body: { error: '审批失败', code: 'INVALID_REQUEST' } }
+    }
+  }
+  accessLog(subject: string, connectionId?: string): AgentHttpResult {
+    return {
+      status: 200,
+      body: {
+        entries: this.store.accessEntries(subject, { connectionId }),
+        retentionDays: 30,
+      },
+    }
+  }
+  clearAccessLog(subject: string, body: unknown): AgentHttpResult {
+    try {
+      if (!plainObject(body)) invalid('请求体必须是对象')
+      strictKeys(body, ['connectionId'], '请求')
+      if (body.connectionId !== undefined && !safeMapId(body.connectionId))
+        invalid('连接标识不合法')
+      this.store.clearAccess(subject, body.connectionId as string | undefined)
+      return { status: 200, body: { ok: true } }
+    } catch {
+      return { status: 400, body: { error: '清除访问摘要失败', code: 'INVALID_REQUEST' } }
+    }
+  }
+  userSession(subject: string) {
+    return { agentReadonly: this.enabled, connections: this.store.listConnections(subject).length }
+  }
+}
