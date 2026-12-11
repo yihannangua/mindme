@@ -1,0 +1,741 @@
+import { createHmac, randomBytes } from 'node:crypto'
+import type { SqlValue, StorageSql } from '../../shared/storage'
+
+/** 连接访问范围：指定脑图或全部脑图（含以后新建的脑图）。 */
+export type AgentScopeMode = 'specific' | 'all'
+/** 读取确认方式：授权范围内直接读取，或每次读取前由用户在 Mindme 确认。 */
+export type AgentConfirmMode = 'direct' | 'confirm'
+export type AgentPermission = 'read'
+export type AgentRequestStatus = 'pending' | 'granted' | 'denied' | 'expired'
+export type AgentPermitKind = 'once' | 'task'
+
+export const AGENT_PERMISSIONS: readonly AgentPermission[] = ['read']
+export const AGENT_ACTIONS = [
+  'mindme_list_maps',
+  'mindme_search_nodes',
+  'mindme_get_subtree',
+  'mindme_get_map_outline',
+  'mindme_get_map_batch',
+] as const
+export type AgentAction = (typeof AGENT_ACTIONS)[number]
+
+export interface AgentConnection {
+  id: string
+  subject: string
+  name: string
+  clientType: string
+  scopeMode: AgentScopeMode
+  confirmMode: AgentConfirmMode
+  permissions: AgentPermission[]
+  mapIds: string[]
+  createdAt: number
+  expiresAt: number | null
+  lastUsedAt: number | null
+  revokedAt: number | null
+  authGen: number
+}
+
+export interface AgentRequest {
+  id: string
+  requestId: string
+  connectionId: string
+  action: AgentAction
+  paramsHash: string
+  params: Record<string, unknown>
+  status: AgentRequestStatus
+  createdAt: number
+  expiresAt: number
+  decidedAt: number | null
+}
+
+export interface AgentPermit {
+  id: string
+  connectionId: string
+  kind: AgentPermitKind
+  actions: AgentAction[]
+  scopeMode: 'all' | 'maps'
+  mapIds: string[]
+  paramsHash: string | null
+  requestId: string | null
+  createdAt: number
+  expiresAt: number
+  consumedAt: number | null
+}
+
+export interface AgentAccessEntry {
+  id: number
+  connectionId: string
+  action: string
+  target: string
+  result: 'ok' | 'pending' | 'denied' | 'error'
+  at: number
+}
+
+const schema = `CREATE TABLE IF NOT EXISTS agent_connections (
+  id TEXT PRIMARY KEY,
+  subject TEXT NOT NULL,
+  name TEXT NOT NULL,
+  client_type TEXT NOT NULL,
+  scope_mode TEXT NOT NULL CHECK (scope_mode IN ('specific','all')),
+  confirm_mode TEXT NOT NULL CHECK (confirm_mode IN ('direct','confirm')),
+  permissions TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER,
+  last_used_at INTEGER,
+  revoked_at INTEGER,
+  auth_gen INTEGER NOT NULL DEFAULT 0,
+  token_hash TEXT NOT NULL UNIQUE
+);
+CREATE TABLE IF NOT EXISTS agent_scope_maps (
+  connection_id TEXT NOT NULL,
+  map_id TEXT NOT NULL,
+  PRIMARY KEY (connection_id, map_id)
+);
+CREATE TABLE IF NOT EXISTS agent_requests (
+  id TEXT PRIMARY KEY,
+  request_id TEXT NOT NULL,
+  connection_id TEXT NOT NULL,
+  action TEXT NOT NULL,
+  params_hash TEXT NOT NULL,
+  params TEXT NOT NULL,
+  status TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  decided_at INTEGER,
+  permit_id TEXT,
+  UNIQUE (connection_id, request_id)
+);
+CREATE TABLE IF NOT EXISTS agent_permits (
+  id TEXT PRIMARY KEY,
+  connection_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('once','task')),
+  actions TEXT NOT NULL,
+  scope_mode TEXT NOT NULL,
+  map_ids TEXT NOT NULL,
+  params_hash TEXT,
+  request_id TEXT,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  consumed_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS agent_access (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  subject TEXT NOT NULL,
+  connection_id TEXT NOT NULL,
+  action TEXT NOT NULL,
+  target TEXT NOT NULL,
+  result TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS agent_access_at ON agent_access(at);
+CREATE INDEX IF NOT EXISTS agent_requests_conn ON agent_requests(connection_id, status);
+CREATE INDEX IF NOT EXISTS agent_permits_conn ON agent_permits(connection_id);`
+
+interface AgentDatabase {
+  sql: StorageSql
+  readMeta(key: string): string | undefined
+  writeMeta(key: string, value: string): void
+  transaction<T>(action: () => T): T
+}
+
+type RowBase = Record<string, SqlValue>
+interface ConnectionRow extends RowBase {
+  id: string
+  subject: string
+  name: string
+  client_type: string
+  scope_mode: AgentScopeMode
+  confirm_mode: AgentConfirmMode
+  permissions: string
+  created_at: number
+  expires_at: number | null
+  last_used_at: number | null
+  revoked_at: number | null
+  auth_gen: number
+}
+
+interface RequestRow extends RowBase {
+  id: string
+  request_id: string
+  connection_id: string
+  action: string
+  params_hash: string
+  params: string
+  status: AgentRequestStatus
+  created_at: number
+  expires_at: number
+  decided_at: number | null
+  permit_id: string | null
+}
+
+interface PermitRow extends RowBase {
+  id: string
+  connection_id: string
+  kind: AgentPermitKind
+  actions: string
+  scope_mode: 'all' | 'maps'
+  map_ids: string
+  params_hash: string | null
+  request_id: string | null
+  created_at: number
+  expires_at: number
+  consumed_at: number | null
+}
+
+/** 审批票据与游标需要可验证；默认等待时长小于待办有效期，避免未授权结果长时间挂起。 */
+export const AGENT_LIMITS = {
+  requestTtlMs: 10 * 60 * 1000,
+  oncePermitTtlMs: 5 * 60 * 1000,
+  taskPermitMaxMs: 15 * 60 * 1000,
+  accessRetentionMs: 30 * 24 * 3600 * 1000,
+  pendingPerConnection: 20,
+  requestsPerMinute: 60,
+} as const
+
+const randomToken = () => `mmr_${randomBytes(32).toString('base64url')}`
+
+/**
+ * 按字典序稳定序列化，用于对不可变请求参数做摘要。
+ * 只用于计算摘要，不保存原文。
+ */
+export function stableStringify(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value)
+  if (Array.isArray(value)) return `[${value.map((item) => stableStringify(item)).join(',')}]`
+  const record = value as Record<string, unknown>
+  return `{${Object.keys(record)
+    .sort()
+    .filter((key) => record[key] !== undefined)
+    .map((key) => `${JSON.stringify(key)}:${stableStringify(record[key])}`)
+    .join(',')}}`
+}
+
+/**
+ * 只读连接的授权、待确认请求、临时许可与访问摘要存储。
+ * 所有表与既有同步表分离，不改变脑图同步格式。
+ */
+export class AgentStore {
+  readonly pepper: string
+  constructor(
+    private readonly database: AgentDatabase,
+    options: { pepper?: string } = {},
+  ) {
+    this.database.transaction(() => {
+      for (const statement of schema.split(';\n'))
+        if (statement.trim()) this.database.sql.exec(statement)
+    })
+    this.pepper = options.pepper ?? this.loadPepper()
+  }
+  private loadPepper() {
+    const existing = this.database.readMeta('agentTokenPepper')
+    if (existing) return existing
+    // 首次启用时生成；若数据库被替换且未迁移元数据，旧凭据一律失效并需重建连接。
+    const generated = randomBytes(32).toString('base64url')
+    this.database.writeMeta('agentTokenPepper', generated)
+    return generated
+  }
+  private digest(value: string) {
+    return createHmac('sha256', this.pepper).update(value).digest('base64url')
+  }
+  /** 对外不透明版本号：只与连接和已同步修订相关，不暴露全空间 serverSeq。 */
+  versionToken(connectionId: string, seq: number) {
+    return `v1.${this.digest(`version|${connectionId}|${seq}`).slice(0, 24)}`
+  }
+  paramsDigest(params: unknown) {
+    return this.digest(`params|${stableStringify(params)}`)
+  }
+  signCursor(payload: {
+    conn: string
+    gen: number
+    query: string
+    seq: number
+    pos: unknown
+    exp: number
+  }) {
+    const body = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')
+    return `${body}.${this.digest(`cursor|${body}`)}`
+  }
+  verifyCursor(token: string): {
+    conn: string
+    gen: number
+    query: string
+    seq: number
+    pos: unknown
+    exp: number
+  } | null {
+    if (typeof token !== 'string' || token.length > 4096) return null
+    const [body, mac] = token.split('.')
+    if (!body || !mac) return null
+    const expected = this.digest(`cursor|${body}`)
+    if (mac.length !== expected.length) return null
+    let mismatch = 0
+    for (let index = 0; index < expected.length; index++)
+      mismatch |= expected.charCodeAt(index) ^ mac.charCodeAt(index)
+    if (mismatch !== 0) return null
+    try {
+      const payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'))
+      if (
+        !payload ||
+        typeof payload.conn !== 'string' ||
+        !Number.isSafeInteger(payload.gen) ||
+        typeof payload.query !== 'string' ||
+        !Number.isSafeInteger(payload.seq) ||
+        !Number.isFinite(payload.exp)
+      )
+        return null
+      return payload
+    } catch {
+      return null
+    }
+  }
+  private connectionFrom(row: ConnectionRow, mapIds: string[]): AgentConnection {
+    return {
+      id: row.id,
+      subject: row.subject,
+      name: row.name,
+      clientType: row.client_type,
+      scopeMode: row.scope_mode,
+      confirmMode: row.confirm_mode,
+      permissions: JSON.parse(row.permissions) as AgentPermission[],
+      mapIds,
+      createdAt: row.created_at,
+      expiresAt: row.expires_at,
+      lastUsedAt: row.last_used_at,
+      revokedAt: row.revoked_at,
+      authGen: row.auth_gen,
+    }
+  }
+  private scopeMaps(connectionId: string) {
+    return this.database.sql
+      .exec<{ map_id: string }>(
+        'SELECT map_id FROM agent_scope_maps WHERE connection_id=? ORDER BY map_id',
+        connectionId,
+      )
+      .toArray()
+      .map((row) => row.map_id)
+  }
+  createConnection(input: {
+    subject: string
+    name: string
+    clientType: string
+    scopeMode: AgentScopeMode
+    mapIds: string[]
+    confirmMode: AgentConfirmMode
+    expiresAt: number | null
+    now: number
+  }) {
+    const token = randomToken()
+    const connection = this.database.transaction(() => {
+      const id = crypto.randomUUID()
+      this.database.sql.exec(
+        'INSERT INTO agent_connections(id,subject,name,client_type,scope_mode,confirm_mode,permissions,created_at,expires_at,auth_gen,token_hash) VALUES(?,?,?,?,?,?,?,?,?,0,?)',
+        id,
+        input.subject,
+        input.name,
+        input.clientType,
+        input.scopeMode,
+        input.confirmMode,
+        JSON.stringify(AGENT_PERMISSIONS),
+        input.now,
+        input.expiresAt,
+        this.digest(token),
+      )
+      for (const mapId of input.mapIds)
+        this.database.sql.exec(
+          'INSERT INTO agent_scope_maps(connection_id,map_id) VALUES(?,?)',
+          id,
+          mapId,
+        )
+      const row = this.database.sql
+        .exec<ConnectionRow>('SELECT * FROM agent_connections WHERE id=?', id)
+        .toArray()[0]
+      return this.connectionFrom(row, this.scopeMaps(id))
+    })
+    // 原始凭据只在创建时返回一次，服务端只保存带 pepper 的摘要。
+    return { connection, token }
+  }
+  listConnections(subject: string) {
+    return this.database.sql
+      .exec<ConnectionRow>(
+        'SELECT * FROM agent_connections WHERE subject=? ORDER BY created_at DESC, id DESC',
+        subject,
+      )
+      .toArray()
+      .map((row) => this.connectionFrom(row, this.scopeMaps(row.id)))
+  }
+  getConnection(id: string) {
+    const row = this.database.sql
+      .exec<ConnectionRow>('SELECT * FROM agent_connections WHERE id=?', id)
+      .toArray()[0]
+    return row ? this.connectionFrom(row, this.scopeMaps(id)) : null
+  }
+  connectionByToken(token: string) {
+    if (typeof token !== 'string' || !token.startsWith('mmr_') || token.length > 200) return null
+    const hash = this.digest(token)
+    const row = this.database.sql
+      .exec<ConnectionRow>('SELECT * FROM agent_connections WHERE token_hash=?', hash)
+      .toArray()[0]
+    return row ? this.connectionFrom(row, this.scopeMaps(row.id)) : null
+  }
+  touched(connectionId: string, now: number) {
+    this.database.sql.exec(
+      'UPDATE agent_connections SET last_used_at=? WHERE id=?',
+      now,
+      connectionId,
+    )
+  }
+  revokeConnection(id: string, subject: string, now: number) {
+    return this.database.transaction(() => {
+      const row = this.database.sql
+        .exec<ConnectionRow>(
+          'SELECT * FROM agent_connections WHERE id=? AND subject=?',
+          id,
+          subject,
+        )
+        .toArray()[0]
+      if (!row) return false
+      if (row.revoked_at === null)
+        this.database.sql.exec(
+          'UPDATE agent_connections SET revoked_at=?, auth_gen=auth_gen+1 WHERE id=?',
+          now,
+          id,
+        )
+      this.database.sql.exec(
+        "UPDATE agent_requests SET status='expired', decided_at=? WHERE connection_id=? AND status='pending'",
+        now,
+        id,
+      )
+      this.database.sql.exec('DELETE FROM agent_permits WHERE connection_id=?', id)
+      return true
+    })
+  }
+  requestById(connectionId: string, requestId: string) {
+    const row = this.database.sql
+      .exec<RequestRow>(
+        'SELECT * FROM agent_requests WHERE connection_id=? AND request_id=?',
+        connectionId,
+        requestId,
+      )
+      .toArray()[0]
+    return row ? this.requestFrom(row) : null
+  }
+  request(id: string) {
+    const row = this.database.sql
+      .exec<RequestRow>('SELECT * FROM agent_requests WHERE id=?', id)
+      .toArray()[0]
+    return row ? this.requestFrom(row) : null
+  }
+  private requestFrom(row: RequestRow): AgentRequest {
+    return {
+      id: row.id,
+      requestId: row.request_id,
+      connectionId: row.connection_id,
+      action: row.action as AgentAction,
+      paramsHash: row.params_hash,
+      params: JSON.parse(row.params) as Record<string, unknown>,
+      status: row.status,
+      createdAt: row.created_at,
+      expiresAt: row.expires_at,
+      decidedAt: row.decided_at,
+    }
+  }
+  pendingRequests(subject: string, now: number) {
+    this.expireRequests(now)
+    return this.database.sql
+      .exec<RequestRow & { conn_name: string; conn_client: string }>(
+        `SELECT r.*, c.name AS conn_name, c.client_type AS conn_client
+         FROM agent_requests r JOIN agent_connections c ON c.id=r.connection_id
+         WHERE c.subject=? AND r.status='pending' ORDER BY r.created_at, r.id`,
+        subject,
+      )
+      .toArray()
+      .map((row) => ({
+        ...this.requestFrom(row),
+        connectionName: row.conn_name,
+        clientType: row.conn_client,
+      }))
+  }
+  expireRequests(now: number) {
+    this.database.sql.exec(
+      "UPDATE agent_requests SET status='expired' WHERE status='pending' AND expires_at<=?",
+      now,
+    )
+  }
+  /** 同一连接、同一 requestId 的重复请求不重复创建待办，避免 Agent 自增重试刷出多条审批。 */
+  createRequest(input: {
+    connectionId: string
+    requestId: string
+    action: AgentAction
+    params: Record<string, unknown>
+    paramsHash: string
+    now: number
+    ttlMs?: number
+  }) {
+    const existing = this.requestById(input.connectionId, input.requestId)
+    if (existing) return existing
+    const pending = this.database.sql
+      .exec<{ count: number }>(
+        "SELECT COUNT(*) AS count FROM agent_requests WHERE connection_id=? AND status='pending'",
+        input.connectionId,
+      )
+      .toArray()[0]
+    if (pending && pending.count >= AGENT_LIMITS.pendingPerConnection)
+      throw new AgentLimitError('待确认请求过多，请先在 Mindme 处理或撤销连接')
+    const id = crypto.randomUUID()
+    this.database.sql.exec(
+      'INSERT INTO agent_requests(id,request_id,connection_id,action,params_hash,params,status,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?)',
+      id,
+      input.requestId,
+      input.connectionId,
+      input.action,
+      input.paramsHash,
+      JSON.stringify(input.params),
+      'pending',
+      input.now,
+      input.now + (input.ttlMs ?? AGENT_LIMITS.requestTtlMs),
+    )
+    return this.request(id)!
+  }
+  /**
+   * 记录用户决定。单次许可绑定 requestId 与不可变参数摘要；
+   * 任务许可绑定明确范围与操作类型，最长 15 分钟且不超过连接有效期。
+   */
+  decideRequest(
+    input: {
+      requestId: string
+      subject: string
+      decision: 'once' | 'task' | 'deny'
+      mapIds?: string[]
+      actions?: AgentAction[]
+      minutes?: number
+    },
+    now: number,
+  ) {
+    return this.database.transaction(() => {
+      const row = this.database.sql
+        .exec<
+          RequestRow & {
+            conn_name: string
+            expires_at_conn: number | null
+            revoked_at: number | null
+          }
+        >(
+          `SELECT r.*, c.name AS conn_name, c.expires_at AS expires_at_conn, c.revoked_at AS revoked_at
+           FROM agent_requests r JOIN agent_connections c ON c.id=r.connection_id
+           WHERE r.id=? AND c.subject=?`,
+          input.requestId,
+          input.subject,
+        )
+        .toArray()[0]
+      if (!row) return null
+      const request = this.requestFrom(row)
+      if (row.revoked_at !== null || (row.expires_at_conn !== null && row.expires_at_conn <= now))
+        return { request, permit: null as AgentPermit | null }
+      if (request.status !== 'pending' || request.expiresAt <= now) {
+        if (request.status === 'pending')
+          this.database.sql.exec(
+            "UPDATE agent_requests SET status='expired' WHERE id=?",
+            request.id,
+          )
+        return { request, permit: null as AgentPermit | null }
+      }
+      if (input.decision === 'deny') {
+        this.database.sql.exec(
+          "UPDATE agent_requests SET status='denied', decided_at=? WHERE id=?",
+          now,
+          request.id,
+        )
+        return { request, permit: null as AgentPermit | null }
+      }
+      const connectionExpiry = row.expires_at_conn
+      let expiresAt: number
+      let scopeMode: 'all' | 'maps'
+      let mapIds: string[]
+      let actions: AgentAction[]
+      if (input.decision === 'once') {
+        expiresAt = now + AGENT_LIMITS.oncePermitTtlMs
+        scopeMode = 'maps'
+        const target = request.params.mapId
+        mapIds = typeof target === 'string' ? [target] : []
+        actions = [request.action]
+      } else {
+        const minutes = Math.min(
+          Math.max(Number(input.minutes ?? 15), 1),
+          AGENT_LIMITS.taskPermitMaxMs / 60000,
+        )
+        expiresAt = now + minutes * 60000
+        actions = input.actions?.length ? input.actions : [request.action]
+        const requested = input.mapIds?.length
+          ? input.mapIds
+          : typeof request.params.mapId === 'string'
+            ? [request.params.mapId]
+            : []
+        scopeMode = requested.length ? 'maps' : 'all'
+        mapIds = scopeMode === 'maps' ? requested : []
+      }
+      if (connectionExpiry !== null) expiresAt = Math.min(expiresAt, connectionExpiry)
+      const permitId = crypto.randomUUID()
+      this.database.sql.exec(
+        'INSERT INTO agent_permits(id,connection_id,kind,actions,scope_mode,map_ids,params_hash,request_id,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
+        permitId,
+        request.connectionId,
+        input.decision === 'once' ? 'once' : 'task',
+        JSON.stringify(actions),
+        scopeMode,
+        JSON.stringify(mapIds),
+        input.decision === 'once' ? request.paramsHash : null,
+        request.requestId,
+        now,
+        expiresAt,
+      )
+      this.database.sql.exec(
+        "UPDATE agent_requests SET status='granted', decided_at=?, permit_id=? WHERE id=?",
+        now,
+        permitId,
+        request.id,
+      )
+      const permit = this.permit(permitId)!
+      return { request: this.request(request.id)!, permit }
+    })
+  }
+  permit(id: string) {
+    const row = this.database.sql
+      .exec<PermitRow>('SELECT * FROM agent_permits WHERE id=?', id)
+      .toArray()[0]
+    if (!row) return null
+    return {
+      id: row.id,
+      connectionId: row.connection_id,
+      kind: row.kind,
+      actions: JSON.parse(row.actions) as AgentAction[],
+      scopeMode: row.scope_mode,
+      mapIds: JSON.parse(row.map_ids) as string[],
+      paramsHash: row.params_hash,
+      requestId: row.request_id,
+      createdAt: row.created_at,
+      expiresAt: row.expires_at,
+      consumedAt: row.consumed_at,
+    } satisfies AgentPermit
+  }
+  /** 查找可用于本次读取的许可；未消费的单次许可按 requestId 绑定。 */
+  validPermits(connectionId: string, now: number) {
+    return this.database.sql
+      .exec<PermitRow>(
+        'SELECT * FROM agent_permits WHERE connection_id=? AND expires_at>? AND consumed_at IS NULL ORDER BY created_at DESC',
+        connectionId,
+        now,
+      )
+      .toArray()
+      .map((row) => this.permit(row.id)!)
+  }
+  consumePermit(id: string, now: number) {
+    const result = this.database.sql.exec(
+      'UPDATE agent_permits SET consumed_at=? WHERE id=? AND consumed_at IS NULL',
+      now,
+      id,
+    )
+    return result.toArray().length >= 0
+  }
+  consumePermitChecked(id: string, now: number) {
+    const row = this.database.sql
+      .exec<{ id: string }>(
+        'SELECT id FROM agent_permits WHERE id=? AND consumed_at IS NULL AND expires_at>?',
+        id,
+        now,
+      )
+      .toArray()[0]
+    if (!row) return false
+    this.database.sql.exec('UPDATE agent_permits SET consumed_at=? WHERE id=?', now, id)
+    return true
+  }
+  recordAccess(entry: {
+    subject: string
+    connectionId: string
+    action: string
+    target: string
+    result: AgentAccessEntry['result']
+    at: number
+  }) {
+    this.database.sql.exec(
+      'INSERT INTO agent_access(subject,connection_id,action,target,result,at) VALUES(?,?,?,?,?,?)',
+      entry.subject,
+      entry.connectionId,
+      entry.action,
+      entry.target,
+      entry.result,
+      entry.at,
+    )
+  }
+  accessEntries(subject: string, options: { connectionId?: string; limit?: number } = {}) {
+    const limit = Math.min(Math.max(options.limit ?? 100, 1), 200)
+    const rows = options.connectionId
+      ? this.database.sql
+          .exec<{
+            id: number
+            connection_id: string
+            action: string
+            target: string
+            result: string
+            at: number
+          }>(
+            'SELECT id,connection_id,action,target,result,at FROM agent_access WHERE subject=? AND connection_id=? ORDER BY at DESC, id DESC LIMIT ?',
+            subject,
+            options.connectionId,
+            limit,
+          )
+          .toArray()
+      : this.database.sql
+          .exec<{
+            id: number
+            connection_id: string
+            action: string
+            target: string
+            result: string
+            at: number
+          }>(
+            'SELECT id,connection_id,action,target,result,at FROM agent_access WHERE subject=? ORDER BY at DESC, id DESC LIMIT ?',
+            subject,
+            limit,
+          )
+          .toArray()
+    return rows.map((row): AgentAccessEntry => ({
+      id: row.id,
+      connectionId: row.connection_id,
+      action: row.action,
+      target: row.target,
+      result: row.result as AgentAccessEntry['result'],
+      at: row.at,
+    }))
+  }
+  clearAccess(subject: string, connectionId?: string) {
+    if (connectionId)
+      this.database.sql.exec(
+        'DELETE FROM agent_access WHERE subject=? AND connection_id=?',
+        subject,
+        connectionId,
+      )
+    else this.database.sql.exec('DELETE FROM agent_access WHERE subject=?', subject)
+  }
+  /** 后台清理：过期待办、过期许可和超过 30 天的访问摘要。 */
+  purge(now: number) {
+    this.database.transaction(() => {
+      this.expireRequests(now)
+      this.database.sql.exec(
+        "DELETE FROM agent_requests WHERE status<>'pending' AND expires_at<=?",
+        now - 3600 * 1000,
+      )
+      this.database.sql.exec('DELETE FROM agent_permits WHERE expires_at<=?', now - 3600 * 1000)
+      this.database.sql.exec(
+        'DELETE FROM agent_access WHERE at<=?',
+        now - AGENT_LIMITS.accessRetentionMs,
+      )
+    })
+  }
+}
+
+/** 资源或待办配额超限；由路由转换为 429/413。 */
+export class AgentLimitError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'AgentLimitError'
+  }
+}

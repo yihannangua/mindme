@@ -1,0 +1,227 @@
+#!/usr/bin/env node
+import { Server } from '@modelcontextprotocol/sdk/server/index.js'
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
+import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
+
+/**
+ * Mindme 只读 MCP stdio 适配器。
+ *
+ * 该进程只做协议转换：使用单连接 bearer 凭据调用 Mindme 应用层只读接口，
+ * 不直接读取 SQLite，不复用浏览器会话，也不保存凭据到磁盘。
+ * 需要逐次确认时，本进程只轮询请求状态；人类确认必须在 Mindme 界面完成。
+ */
+
+const baseUrl = (process.env.MINDME_AGENT_URL ?? 'http://127.0.0.1:3180').replace(/\/+$/, '')
+const token = process.env.MINDME_AGENT_TOKEN ?? ''
+const approvalTimeoutMs = Number(process.env.MINDME_AGENT_APPROVAL_TIMEOUT_MS ?? 180000)
+const pollIntervalMs = 2000
+
+if (!token.startsWith('mmr_')) {
+  console.error('MINDME_AGENT_TOKEN 缺失或格式不正确，适配器退出。')
+  process.exit(2)
+}
+
+const headers = () => ({
+  authorization: `Bearer ${token}`,
+  'content-type': 'application/json',
+})
+
+const mapId = { type: 'string', description: '脑图 ID（来自 mindme_list_maps）' }
+const nodeId = { type: 'string', description: '节点 ID' }
+const limit = { type: 'integer', minimum: 1, maximum: 200, description: '本次返回条目上限' }
+const cursor = { type: 'string', description: '上一页返回的不透明游标' }
+
+const tools = [
+  {
+    name: 'mindme_list_maps',
+    description: '列出该连接授权且已同步到服务端的脑图（仅 ID、标题、更新时间，不含节点正文）。',
+    inputSchema: {
+      type: 'object',
+      properties: { limit, cursor },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'mindme_search_nodes',
+    description: '在授权脑图中按关键词搜索节点标题，返回匹配片段与路径；不含未授权脑图。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        keyword: { type: 'string', minLength: 1, maxLength: 100, description: '搜索词' },
+        mapId: { ...mapId, description: '可选：限定到单个授权脑图' },
+        limit,
+        cursor,
+      },
+      required: ['keyword'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'mindme_get_subtree',
+    description: '读取指定节点及其子树，受深度与节点数限制；截断时返回 truncated 与原因。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        mapId,
+        nodeId,
+        depth: { type: 'integer', minimum: 0, maximum: 8, description: '向下展开层数' },
+        limit,
+      },
+      required: ['mapId', 'nodeId'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'mindme_get_map_outline',
+    description: '读取脑图标题与主要层级，用于先看概要再读取分支；不等同整图读取。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        mapId,
+        depth: { type: 'integer', minimum: 1, maximum: 4, description: '大纲层数' },
+        limit,
+      },
+      required: ['mapId'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'mindme_get_map_batch',
+    description: '分批读取整张授权脑图。仅在用户明确要求读取整图时使用；每页返回游标与是否完整。',
+    inputSchema: {
+      type: 'object',
+      properties: { mapId, limit, cursor, fields: { type: 'array', items: { type: 'string' } } },
+      required: ['mapId'],
+      additionalProperties: false,
+    },
+  },
+] as const
+
+type ToolName = (typeof tools)[number]['name']
+
+interface ReadResult {
+  status: number
+  body: Record<string, unknown>
+}
+
+async function post(path: string, payload: unknown, signal?: AbortSignal) {
+  const response = await fetch(baseUrl + path, {
+    method: 'POST',
+    headers: headers(),
+    body: JSON.stringify(payload),
+    signal,
+  })
+  const text = await response.text()
+  let body: Record<string, unknown>
+  try {
+    body = JSON.parse(text) as Record<string, unknown>
+  } catch {
+    body = { error: '响应格式不合法' }
+  }
+  return { status: response.status, body }
+}
+
+async function requestStatus(requestId: string, signal?: AbortSignal) {
+  const response = await fetch(`${baseUrl}/api/agent/read-requests/${requestId}`, {
+    headers: headers(),
+    signal,
+  })
+  return { status: response.status, body: (await response.json()) as Record<string, unknown> }
+}
+
+const sleep = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) return reject(new Error('已取消'))
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', abort)
+      resolve()
+    }, ms)
+    function abort() {
+      clearTimeout(timer)
+      reject(new Error('已取消'))
+    }
+    signal?.addEventListener('abort', abort, { once: true })
+  })
+
+function toCursor(value: unknown) {
+  return typeof value === 'string' && value ? value : undefined
+}
+
+/**
+ * 调用只读接口。返回 202 时等待用户在 Mindme 确认：
+ * 请求参数与 requestId 保持不变，确认后原样重试一次。
+ */
+async function read(
+  action: ToolName,
+  input: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<ReadResult> {
+  const requestId = crypto.randomUUID()
+  const params: Record<string, unknown> = { ...input }
+  const cursor = toCursor(params.cursor)
+  delete params.cursor
+  if (cursor) params.cursor = cursor
+  let result = await post('/api/agent/read', { apiVersion: 1, requestId, action, params }, signal)
+  if (result.status !== 202) return result
+  const deadline = Date.now() + approvalTimeoutMs
+  const approval = result.body.approval as { expiresAt?: number } | undefined
+  while (Date.now() < deadline) {
+    if (approval?.expiresAt && Date.now() > approval.expiresAt)
+      return { status: 403, body: { error: '待确认请求已过期', code: 'APPROVAL_EXPIRED' } }
+    await sleep(pollIntervalMs, signal)
+    const state = await requestStatus(requestId, signal)
+    if (state.status !== 200) return { status: state.status, body: { error: '无法查询审批状态' } }
+    const status = state.body.status
+    if (status === 'denied' || status === 'expired')
+      return {
+        status: 403,
+        body: {
+          error: status === 'denied' ? '用户拒绝本次读取' : '审批已过期',
+          code: 'APPROVAL_' + String(status).toUpperCase(),
+        },
+      }
+    if (status === 'granted') {
+      result = await post('/api/agent/read', { apiVersion: 1, requestId, action, params }, signal)
+      return result
+    }
+  }
+  return { status: 408, body: { error: '等待用户确认超时', code: 'APPROVAL_TIMEOUT' } }
+}
+
+const server = new Server(
+  { name: 'mindme-readonly', version: '0.1.0' },
+  { capabilities: { tools: {} } },
+)
+
+server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...tools] }))
+
+server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
+  const name = request.params.name as ToolName
+  const tool = tools.find((candidate) => candidate.name === name)
+  if (!tool)
+    return {
+      isError: true,
+      content: [{ type: 'text', text: JSON.stringify({ error: '未知工具' }) }],
+    }
+  const input = (request.params.arguments ?? {}) as Record<string, unknown>
+  try {
+    const result = await read(name, input, extra.signal)
+    const text = JSON.stringify(result.body)
+    return result.status === 200
+      ? { content: [{ type: 'text', text }] }
+      : { isError: true, content: [{ type: 'text', text }] }
+  } catch (error) {
+    const message =
+      error instanceof Error && error.name === 'AbortError' ? '请求已取消' : '读取失败'
+    return { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: message }) }] }
+  }
+})
+
+const transport = new StdioServerTransport()
+await server.connect(transport)
+
+const stop = () => {
+  void server.close().finally(() => process.exit(0))
+}
+process.once('SIGINT', stop)
+process.once('SIGTERM', stop)

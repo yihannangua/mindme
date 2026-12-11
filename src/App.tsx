@@ -21,6 +21,7 @@ import {
   History,
   Keyboard,
   BookOpen,
+  Bot,
   Pin,
   X,
   ChevronRight,
@@ -78,6 +79,7 @@ import { MarkerIcon } from './components/MarkerIcon'
 import { Dialog } from './components/Dialog'
 import { ImportDialog } from './workspace/ImportDialog'
 import { Help } from './workspace/Help'
+import { AgentConnections } from './workspace/AgentConnections'
 import { shortcutGroups, shortcutKey, shortcutPlatform } from './workspace/Shortcuts'
 import { startAuthentication, startRegistration } from '@simplewebauthn/browser'
 import { APP_VERSION } from './version'
@@ -1007,6 +1009,12 @@ export default function App() {
               <BookOpen size={14} />
               使用指南
             </button>
+            {session?.agentReadonly && (
+              <button onClick={() => openDialog('agent')}>
+                <Bot size={14} />
+                Agent 连接
+              </button>
+            )}
             {!!state.snapshot.drafts.length && (
               <button className="danger" onClick={() => openDialog('drafts')}>
                 冲突草稿 · {state.snapshot.drafts.length}
@@ -1839,6 +1847,14 @@ export default function App() {
       )}
       {(dialog === 'help' || dialog === 'help-shortcuts') && (
         <Help close={() => setDialog('')} shortcuts={dialog === 'help-shortcuts'} />
+      )}
+      {dialog === 'agent' && (
+        <AgentConnections
+          close={() => setDialog('')}
+          csrf={session?.csrf ?? ''}
+          maps={maps.map((map) => ({ id: map.id, title: map.title }))}
+          notify={notify}
+        />
       )}
       {dialog === 'drafts' && (
         <Dialog title="冲突草稿" close={() => setDialog('')} wide>

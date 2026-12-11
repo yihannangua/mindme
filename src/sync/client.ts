@@ -10,6 +10,7 @@ export interface SessionInfo {
   setupAvailable?: boolean
   subject?: string
   csrf?: string
+  agentReadonly?: boolean
   serverTime: number
 }
 export type ConnectionStatus =
