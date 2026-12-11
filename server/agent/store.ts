@@ -553,8 +553,10 @@ export class AgentStore {
       let actions: AgentAction[]
       if (input.decision === 'once') {
         expiresAt = now + AGENT_LIMITS.oncePermitTtlMs
-        scopeMode = 'maps'
+        // 单次许可由 requestId 与参数摘要绑定；列表、搜索等连接级请求没有具体脑图，
+        // 范围应取连接授权范围，不能因缺少 mapId 收窄成空集合。
         const target = request.params.mapId
+        scopeMode = typeof target === 'string' ? 'maps' : 'all'
         mapIds = typeof target === 'string' ? [target] : []
         actions = [request.action]
       } else {

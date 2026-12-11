@@ -2007,7 +2007,26 @@ export default function App() {
             </div>
           )}
           {session?.authMode !== 'passkey' && !session?.authenticated && (
-            <div ref={loginContainer} className="google-login" />
+            <>
+              <div ref={loginContainer} className="google-login" />
+              {session?.devLogin && (
+                <div className="auth-actions">
+                  <p className="muted">
+                    仅本机开发环境（localhost + DEV_AUTH）可用，正式部署不会出现。
+                  </p>
+                  <button
+                    onClick={() =>
+                      void guard(async () => {
+                        await authPost('/auth/dev-login', {})
+                        window.location.reload()
+                      })
+                    }
+                  >
+                    本地测试登录
+                  </button>
+                </div>
+              )}
+            </>
           )}
           {session?.authMode === 'passkey' && session.authenticated && (
             <div className="auth-actions">

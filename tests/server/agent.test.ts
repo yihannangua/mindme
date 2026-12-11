@@ -579,4 +579,42 @@ describe('外部 Agent 只读 MVP', () => {
     ]
     for (const body of cases) expect((await read(credential, body)).status).toBe(400)
   })
+
+  it('单次许可对连接级请求保留连接范围，不返回空列表', async () => {
+    const { maps, config, request, connect, read } = await fixture()
+    const created = await connect({ scopeMode: 'all', mapIds: [], confirmMode: 'confirm' })
+    const credential = created.body.credential as string
+    const first = await read(credential, {
+      apiVersion: 1,
+      requestId: 'req-once-list-01',
+      action: 'mindme_list_maps',
+      params: {},
+    })
+    expect(first.status).toBe(202)
+    const approvals = await (
+      await request('/api/agent/approvals', { headers: { cookie: created.auth.cookie } })
+    ).json()
+    const decision = await request(`/api/agent/approvals/${approvals.approvals[0].id}/decision`, {
+      method: 'POST',
+      headers: {
+        cookie: created.auth.cookie,
+        origin: config.origin,
+        'content-type': 'application/json',
+        'X-CSRF-Token': created.auth.csrf,
+      },
+      body: JSON.stringify({ decision: 'once' }),
+    })
+    expect(decision.status).toBe(200)
+    const retry = await read(credential, {
+      apiVersion: 1,
+      requestId: 'req-once-list-01',
+      action: 'mindme_list_maps',
+      params: {},
+    })
+    expect(retry.status).toBe(200)
+    const body = await retry.json()
+    expect((body.data.maps as { id: string }[]).map((map) => map.id).sort()).toEqual(
+      [maps.mapA, maps.mapB].sort(),
+    )
+  })
 })

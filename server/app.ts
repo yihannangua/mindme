@@ -167,6 +167,7 @@ export function createMindmeServer(
         subject: valid ? session!.sub : undefined,
         csrf: valid ? session!.csrf : undefined,
         agentReadonly: config.agentReadonly,
+        devLogin: config.authMode === 'google' && devAllowed(request, config),
         serverTime: Date.now(),
       })
     if (config.authMode === 'passkey' && pathname.startsWith('/auth/passkey/')) {

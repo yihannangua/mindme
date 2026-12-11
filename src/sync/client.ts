@@ -11,6 +11,7 @@ export interface SessionInfo {
   subject?: string
   csrf?: string
   agentReadonly?: boolean
+  devLogin?: boolean
   serverTime: number
 }
 export type ConnectionStatus =

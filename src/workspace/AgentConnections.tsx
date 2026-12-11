@@ -111,6 +111,11 @@ export function AgentConnections({
     void load().catch((caught: unknown) =>
       setError(caught instanceof Error ? caught.message : '读取 Agent 连接失败'),
     )
+    // 待确认请求可能在对话框打开后才出现，定时刷新让审批无需关闭重开。
+    const timer = setInterval(() => {
+      void load().catch(() => undefined)
+    }, 4000)
+    return () => clearInterval(timer)
   }, [load])
 
   const post = (path: string, body: unknown) =>
@@ -160,8 +165,10 @@ export function AgentConnections({
           decision,
           ...(decision === 'task'
             ? {
+                // 指定节点/脑图的请求只授权该目标与该操作；连接级请求（列表、搜索）
+                // 则授权连接范围内全部只读操作，避免一次任务被拆成多次确认。
                 mapIds: approval.target ? [approval.target.mapId] : undefined,
-                actions: [approval.action],
+                actions: approval.target ? [approval.action] : Object.keys(actionLabels),
                 minutes: 15,
               }
             : {}),
@@ -325,6 +332,7 @@ export function AgentConnections({
 
       <section className="agent-card">
         <h3>待确认读取（{approvals.length}）</h3>
+        <p className="muted">页面每 4 秒自动刷新；外部 Agent 等待确认通常不超过 1 分钟。</p>
         {approvals.length === 0 && <p className="muted">暂无待确认请求。</p>}
         {approvals.map((approval) => (
           <div className="agent-approval" key={approval.id}>
