@@ -74,7 +74,7 @@ function optionalId(value: unknown, label: string) {
  * 只通过独立 bearer 凭据识别连接，不使用浏览器 Cookie、Passkey 或恢复码。
  */
 export class AgentService {
-  readonly store: AgentStore
+  private _store?: AgentStore
   private readonly rate = new Map<string, number[]>()
   constructor(
     private readonly database: ServerDatabase,
@@ -84,8 +84,10 @@ export class AgentService {
       pepper?: string
       now?: () => number
     } = { enabled: false },
-  ) {
-    this.store = new AgentStore(database, { pepper: options.pepper })
+  ) {}
+  get store(): AgentStore {
+    this._store ??= new AgentStore(this.database, { pepper: this.options.pepper })
+    return this._store
   }
   get enabled() {
     return this.options.enabled
@@ -94,7 +96,7 @@ export class AgentService {
     return this.options.now?.() ?? Date.now()
   }
   purge() {
-    if (this.enabled) this.store.purge(this.now())
+    if (this.enabled) this._store?.purge(this.now())
   }
   /** 每次请求都重新检查连接状态、有效期与空间身份；撤销后旧凭据立即失效。 */
   authenticate(
@@ -917,6 +919,9 @@ export class AgentService {
     }
   }
   userSession(subject: string) {
-    return { agentReadonly: this.enabled, connections: this.store.listConnections(subject).length }
+    return {
+      agentReadonly: this.enabled,
+      connections: this.enabled ? this.store.listConnections(subject).length : 0,
+    }
   }
 }

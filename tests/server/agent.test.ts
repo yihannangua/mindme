@@ -165,8 +165,14 @@ describe('外部 Agent 只读 MVP', () => {
     expect(list.connections[0].status).toBe('active')
   })
 
-  it('未启用时 Agent 入口不存在', async () => {
-    const { request, login } = await fixture(false)
+  it('未启用时 Agent 入口不存在且不改动数据库', async () => {
+    const { app, request, login } = await fixture(false)
+    const agentTables = () =>
+      app.database.sql
+        .exec<{ name: string }>(
+          "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'agent_%'",
+        )
+        .toArray()
     const { cookie } = await login()
     expect((await request('/api/agent/connections', { headers: { cookie } })).status).toBe(404)
     expect(
@@ -178,6 +184,24 @@ describe('外部 Agent 只读 MVP', () => {
         })
       ).status,
     ).toBe(404)
+    expect(agentTables()).toEqual([])
+    expect(app.database.readMeta('agentTokenPepper')).toBeUndefined()
+  })
+
+  it('启用后首次访问 Agent 接口才创建存储', async () => {
+    const { app, request, login } = await fixture(true)
+    const agentTables = () =>
+      app.database.sql
+        .exec<{ name: string }>(
+          "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'agent_%'",
+        )
+        .toArray()
+    expect(agentTables()).toEqual([])
+    expect(app.database.readMeta('agentTokenPepper')).toBeUndefined()
+    const { cookie } = await login()
+    expect((await request('/api/agent/connections', { headers: { cookie } })).status).toBe(200)
+    expect(agentTables().length).toBeGreaterThan(0)
+    expect(app.database.readMeta('agentTokenPepper')).toBeTruthy()
   })
 
   it('指定范围只读，不泄漏未授权脑图且错误无差异', async () => {
