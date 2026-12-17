@@ -3,16 +3,18 @@ import { expect, test } from '@playwright/test'
 const categories = [
   '快速开始',
   '节点编辑与整理',
+  '连线与概括',
   '快捷键',
   '画布与分区',
   '多脑图管理',
   '导入与备份',
   '保存、离线与同步',
   '登录与账号恢复',
+  '外部 Agent 连接',
   '常见问题与限制',
 ]
 
-test('使用指南九个栏目、正文搜索、安全提示、相关主题和空结果', async ({ page }) => {
+test('使用指南十一个栏目、正文搜索、安全提示、相关主题和空结果', async ({ page }) => {
   await page.goto('/')
   const open = page.getByRole('button', { name: '使用指南', exact: true })
   await open.focus()
@@ -21,7 +23,7 @@ test('使用指南九个栏目、正文搜索、安全提示、相关主题和�
   const nav = dialog.getByRole('navigation', { name: '帮助栏目' })
   const search = dialog.getByRole('searchbox', { name: '搜索帮助文章' })
   await expect(search).toBeFocused()
-  await expect(nav.getByRole('button')).toHaveCount(9)
+  await expect(nav.getByRole('button')).toHaveCount(11)
   for (const title of categories) {
     const link = nav.getByRole('button', { name: new RegExp(`^${title}`) })
     await link.click()
@@ -39,7 +41,7 @@ test('使用指南九个栏目、正文搜索、安全提示、相关主题和�
     .getByRole('button', { name: /保存、离线与同步/ })
     .click()
   await expect(search).toHaveValue('')
-  await expect(nav.getByRole('button')).toHaveCount(9)
+  await expect(nav.getByRole('button')).toHaveCount(11)
   await expect(dialog.getByRole('heading', { name: '保存、离线与同步', exact: true })).toBeVisible()
   await expect(
     dialog.getByRole('complementary', { name: '不要清除站点数据来排查同步' }),
@@ -47,7 +49,7 @@ test('使用指南九个栏目、正文搜索、安全提示、相关主题和�
   await search.fill('不存在的帮助词条')
   await expect(dialog.getByRole('heading', { name: '没有找到相关内容' })).toBeVisible()
   await dialog.getByRole('button', { name: '浏览全部栏目' }).click()
-  await expect(nav.getByRole('button')).toHaveCount(9)
+  await expect(nav.getByRole('button')).toHaveCount(11)
   await page.keyboard.press('Escape')
   await expect(dialog).toHaveCount(0)
   await expect(open).toBeFocused()
@@ -63,7 +65,11 @@ test('三组配图加载完整且有图注/替代文本，同步状态图准确�
   const overview = help.getByRole('img', { name: /界面示意/ })
   await overview.scrollIntoViewIfNeeded()
   await expect(overview).toHaveJSProperty('naturalWidth', 1440)
-  await expect(help.getByText('脑图列表，以及导入、备份和帮助入口。')).toBeVisible()
+  await expect(
+    help.getByText(
+      '脑图列表，以及导入、备份、回收站、快捷键、使用指南等入口；登录后还会出现「Agent 连接」。',
+    ),
+  ).toBeVisible()
   await expect(help.getByRole('link', { name: '查看原图' })).toHaveAttribute('target', '_blank')
 
   await nav.getByRole('button', { name: /^画布与分区/ }).click()
@@ -172,6 +178,58 @@ test('窄屏帮助独立滚动，弹窗操作保留画布的内容、选择和�
     expect(dimensions.imageWidth).toBeLessThanOrEqual(dimensions.articleWidth)
   }
   await page.screenshot({ path: testInfo.outputPath('使用指南-窄屏.png') })
+})
+
+test('帮助文档覆盖连线、概括和外部 Agent 连接', async ({ page }) => {
+  await page.goto('/')
+  await page.getByRole('button', { name: '使用指南', exact: true }).click()
+  const help = page.getByRole('dialog'),
+    nav = help.getByRole('navigation', { name: '帮助栏目' })
+  await nav.getByRole('button', { name: /^连线与概括/ }).click()
+  await expect(help.getByRole('heading', { name: '创建与编辑连线', exact: true })).toBeVisible()
+  await expect(help.getByRole('heading', { name: '创建与编辑概括', exact: true })).toBeVisible()
+  await expect(
+    help.getByRole('complementary', { name: '连线不包含在当前 JSON 导出中' }),
+  ).toContainText('不保留跨节点连线')
+  await nav.getByRole('button', { name: /^外部 Agent 连接/ }).click()
+  await expect(
+    help.getByRole('heading', { name: '创建连接与一次性凭据', exact: true }),
+  ).toBeVisible()
+  await expect(help.getByRole('heading', { name: '批准读取与写入提案', exact: true })).toBeVisible()
+  await expect(help.getByRole('complementary', { name: '凭据只显示一次' })).toContainText(
+    '撤销该连接',
+  )
+  await help.getByRole('searchbox', { name: '搜索帮助文章' }).fill('MINDME_AGENT_TOKEN')
+  await expect(nav.getByRole('button')).toHaveCount(1)
+  await expect(nav.getByRole('button', { name: /^外部 Agent 连接/ })).toBeVisible()
+})
+
+test('帮助文档说明大图上限、文件限制、历史裁剪与旧版本兼容', async ({ page }) => {
+  await page.goto('/')
+  await page.getByRole('button', { name: '使用指南', exact: true }).click()
+  const help = page.getByRole('dialog'),
+    nav = help.getByRole('navigation', { name: '帮助栏目' })
+  await nav.getByRole('button', { name: /^导入与备份/ }).click()
+  await expect(help.getByText(/不超过 64 MiB 的 \.xmind 文件/)).toBeVisible()
+  await expect(help.getByText(/不超过 64 MiB 的 mindme JSON 文件/)).toBeVisible()
+  await nav.getByRole('button', { name: /^常见问题与限制/ }).click()
+  await expect(help.getByRole('heading', { name: '导入失败或达到上限', exact: true })).toBeVisible()
+  await expect(help.getByText(/每图最多 50000 个节点/)).toBeVisible()
+  await expect(help.getByText(/约 30000 个节点以内以流畅编辑为目标/)).toBeVisible()
+  await expect(help.getByText(/单个文件最大 64 MiB/)).toBeVisible()
+  await expect(help.getByRole('heading', { name: '大图和旧版本兼容', exact: true })).toBeVisible()
+  await expect(help.getByText(/旧版本应用或旧版服务端仍按每图 5000 个节点校验/)).toBeVisible()
+  await expect(help.getByRole('complementary', { name: '大图先更新所有设备' })).toContainText(
+    '刷新或升级',
+  )
+  await expect(
+    help.getByRole('heading', { name: '历史版本和回收站怎么恢复', exact: true }),
+  ).toBeVisible()
+  await expect(help.getByText(/普通脑图最多保留 10 个自动版本/)).toBeVisible()
+  await expect(help.getByText(/接近 50000 个节点的大图通常只保留约 2 个最新版本/)).toBeVisible()
+  await help.getByRole('searchbox', { name: '搜索帮助文章' }).fill('旧版服务端')
+  await expect(nav.getByRole('button')).toHaveCount(1)
+  await expect(nav.getByRole('button', { name: /^常见问题与限制/ })).toBeVisible()
 })
 
 test('帮助文档说明脑图分组和 Home 全屏', async ({ page }) => {

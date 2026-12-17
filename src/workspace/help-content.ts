@@ -3,6 +3,9 @@ import interfaceOverview from '../assets/help/interface-overview.png'
 import splitCanvas from '../assets/help/split-canvas.png'
 import returnToMap from '../assets/help/return-to-map.png'
 
+const fileMiB = LIMITS.fileBytes / (1024 * 1024)
+const smoothNodeLimit = 30000
+
 export interface HelpIllustration {
   src: string
   alt: string
@@ -34,7 +37,7 @@ export const helpArticles: HelpArticle[] = [
     title: '快速开始',
     summary: '从一张脑图开始，把想法整理成分支。',
     keywords: '创建 新建 节点 编辑 保存 撤销 界面 入门',
-    related: ['editing', 'shortcuts', 'sync'],
+    related: ['editing', 'connectors-summary', 'shortcuts', 'sync'],
     sections: [
       {
         title: '创建并编辑第一张脑图',
@@ -48,7 +51,7 @@ export const helpArticles: HelpArticle[] = [
       {
         title: '认识界面',
         paragraphs: [
-          '左侧是脑图列表、导入和备份入口；脑图可按“未分组”和自定义分组整理。中间是脑图标签、操作栏和画布；右侧节点面板提供文字编辑、标记和布局操作。顶部右侧显示本机保存和云端同步状态。',
+          '左侧是脑图列表，以及导入、备份、回收站、快捷键、使用指南等入口；登录自托管后端后还会出现「Agent 连接」。脑图可按“未分组”和自定义分组整理。中间是脑图标签、操作栏和画布；右侧节点面板提供文字编辑、节点样式、标记和分支操作，自动布局在顶部操作栏。顶部右侧显示本机保存和云端同步状态。',
           '使用操作栏的侧栏按钮可收起脑图列表或节点面板。两侧的展开状态和分组信息分别保存在当前浏览器，刷新后会恢复。“快捷键”面板适合临时查阅，本指南按任务介绍完整操作。',
         ],
         illustrations: [
@@ -57,10 +60,10 @@ export const helpArticles: HelpArticle[] = [
             alt: 'mindme 编辑器界面示意，编号分别标出脑图列表、顶部脑图标签、中间画布、右侧节点面板和本机保存状态。画面使用虚构演示脑图。',
             caption: '界面区域速览。编号说明：',
             legend: [
-              '脑图列表，以及导入、备份和帮助入口。',
+              '脑图列表，以及导入、备份、回收站、快捷键、使用指南等入口；登录后还会出现「Agent 连接」。',
               '当前打开的脑图标签。',
               '脑图画布与节点。',
-              '当前节点的文字、标记和分支操作。',
+              '当前节点的文字、节点样式、标记和分支操作等。',
               '本机保存状态；云端同步状态在右侧相邻位置。',
             ],
           },
@@ -77,8 +80,8 @@ export const helpArticles: HelpArticle[] = [
     title: '节点编辑与整理',
     summary: '改文字、调结构、整理分支，也可以批量操作。',
     keywords:
-      '子主题 同级 父主题 移动 拖动 自动布局 折叠 图标 标记 多选 删除 优先级 表情 进度 旗子 星星 人像 箭头 符号 月份',
-    related: ['shortcuts', 'canvas', 'troubleshooting'],
+      '子主题 同级 父主题 移动 拖动 自动布局 折叠 图标 标记 多选 删除 优先级 表情 进度 旗子 星星 人像 箭头 符号 月份 连线 概括',
+    related: ['shortcuts', 'canvas', 'connectors-summary', 'troubleshooting'],
     sections: [
       {
         title: '调整层级与顺序',
@@ -86,14 +89,15 @@ export const helpArticles: HelpArticle[] = [
           '选中节点，按 Tab 添加子主题，Return / Enter 添加同级主题，Command / Ctrl + Return / Enter 插入父主题。中心主题不能添加同级或父主题。',
           '拖动节点到另一个节点，等待挂接提示出现再松手，可将整个分支挂到目标下。不能挂到自身或后代。单独拖到空白位置可调整节点位置。',
           'Option / Alt + ↓ 按顺时针调整同级顺序，Option / Alt + ↑ 按逆时针调整；普通方向键只改变当前选择。',
-          '右侧布局区域可执行自动布局，整理手动拖动的位置。自动布局可以撤销，不用于改变已确定的节点顺序。',
+          '顶部操作栏和全屏工具栏的“自动布局”可均衡整理手动拖动的位置；自动布局可以撤销，不用于改变已确定的节点顺序。',
+          '连线与概括是节点关系操作：连线连接任意两个节点，概括把一组相邻节点变成独立概括节点，详见「连线与概括」。',
         ],
       },
       {
         title: '折叠和设置标记',
         paragraphs: [
           '选中有子节点的主题，点击操作栏“折叠 / 展开”，可隐藏或显示子分支；递归折叠快捷键可处理整棵选中子树。顶部“全部折叠 / 展开”在有选中节点时处理该节点的整个子树，未选中时处理整张脑图。',
-          '右侧“节点样式”可设置字体、字号和背景色，多选时应用到所有选中节点；可选择默认字体、默认字号和恢复默认背景。',
+          '右侧“节点样式”可设置字体、10–48 px 字号和背景色（预设色或自定义颜色），多选时应用到所有选中节点；可选择默认字体、默认字号和恢复默认背景。',
           '右侧节点面板可设置任务优先级、表情、任务进度、旗子、星星、人像、箭头、符号和月份；同一类别在节点上保留一个标记，不同类别可并存。点击节点左侧的图标可直接选择同类图标替换，或删除该图标。顶部常用图标最多显示 5 个，按本浏览器成功设置次数排序，同次数优先显示最近使用的图标；再次点击已统一设置的同一图标可移除。',
         ],
       },
@@ -107,6 +111,38 @@ export const helpArticles: HelpArticle[] = [
         notice: {
           title: '删除节点包含其子分支',
           text: '节点删除可撤销，但不会单独进入回收站。回收站保存的是整张被删除的脑图；中心主题不能作为普通节点删除。',
+          caution: true,
+        },
+      },
+    ],
+  },
+  {
+    id: 'connectors-summary',
+    title: '连线与概括',
+    summary: '给节点添加关系连线，或把一组节点概括成独立分支。',
+    keywords:
+      '连线 关系 曲线 标签 连线标签 热区 概括 大括号 概括节点 同级 子节点 经典 紧凑 折叠 删除',
+    related: ['editing', 'canvas', 'import-backup'],
+    sections: [
+      {
+        title: '创建与编辑连线',
+        steps: [
+          '选中起点节点，点击顶部操作栏、右侧“分支操作”或全屏工具栏的“连线”，再点击目标节点；点击“取消连线”或按 Esc 取消连线模式。',
+          '连线从节点外侧边缘出发并自动弯曲；点击连线文字可修改标签，按 Return / Enter 确认、Esc 取消。',
+          '点击线条或线条附近可选中连线，按 Delete / Backspace 删除；按 Esc 取消选中。',
+        ],
+      },
+      {
+        title: '创建与编辑概括',
+        steps: [
+          '选中一个父节点后点击“概括”，会概括它的全部直接子节点；如果父节点已折叠，请先展开。也可先用 Shift 多选同一父节点下连续相邻的同级节点，再点击“概括”。',
+          '概括会生成独立于中心主题的概括节点，用大括号标出锚点范围：经典画布为圆角括号，紧凑画布为直角括号。',
+          '概括节点可像普通节点一样选中、编辑文字、按 Tab 创建子节点、折叠和删除；展开下级或再下级时，括号会覆盖当前可见的全部后代。',
+          '旧版本保存的概括会自动迁移为概括节点；连线和概括都参与撤销/重做、历史版本和云端同步。',
+        ],
+        notice: {
+          title: '连线不包含在当前 JSON 导出中',
+          text: '当前版本的 JSON 备份会保留节点及概括节点，但不保留跨节点连线；需要完整备份或迁移连线时请使用服务端一致性备份，或导出后重新建立连线。',
           caution: true,
         },
       },
@@ -133,8 +169,8 @@ export const helpArticles: HelpArticle[] = [
     title: '画布与分区',
     summary: '调整视角，同时查看多张脑图或不同子树。',
     keywords:
-      '缩放 平移 适应画布 风格 分屏 分区 拆分 拖动 交换 全屏 下钻 返回 子树 视角 浏览器 Home',
-    related: ['maps', 'shortcuts', 'sync'],
+      '缩放 平移 适应画布 风格 分屏 分区 拆分 拖动 交换 全屏 下钻 返回 子树 视角 浏览器 Home 连线 概括',
+    related: ['maps', 'shortcuts', 'connectors-summary', 'sync'],
     sections: [
       {
         title: '移动与缩放画布',
@@ -150,7 +186,7 @@ export const helpArticles: HelpArticle[] = [
           '下钻后点击顶部路径中的上层节点或脑图名称返回；点击分区右上角关闭按钮只关闭分区，不删除脑图。',
           '按住分区标题旁的拖动把手并拖到另一画布，可交换两块画布的位置；把手获得焦点后也可使用方向键。本地保存失败时，请先重试保存。',
           '点击画布右上方的全屏按钮或按 Home，可单独放大当前画布；再次按 Home、点击退出全屏或按 Esc 返回。浏览器不支持系统全屏时，会放大到当前窗口。',
-          '全屏后标题下方工具栏提供子主题、同级主题、折叠/展开、全部折叠/展开、下钻、自动布局、撤销/重做和常用图标。全部折叠遵循与顶部相同的选中/整图规则。',
+          '全屏后标题下方工具栏提供子主题、同级主题、折叠/展开、全部折叠/展开、下钻、连线、概括、自动布局、撤销/重做和常用图标。全部折叠遵循与顶部相同的选中/整图规则。',
         ],
         illustrations: [
           {
@@ -208,8 +244,8 @@ export const helpArticles: HelpArticle[] = [
     id: 'import-backup',
     title: '导入与备份',
     summary: '导入大纲和 XMind 8，使用 JSON 迁移脑图内容。',
-    keywords: '导入 导出 Markdown 大纲 XMind JSON 备份 恢复 文件',
-    related: ['sync', 'troubleshooting', 'maps'],
+    keywords: '导入 导出 Markdown 大纲 XMind JSON 备份 恢复 文件 连线 概括 大图 64 MiB',
+    related: ['sync', 'troubleshooting', 'maps', 'connectors-summary'],
     sections: [
       {
         title: '导入 Markdown / 大纲',
@@ -222,18 +258,18 @@ export const helpArticles: HelpArticle[] = [
       {
         title: '导入 XMind 8 文件',
         paragraphs: [
-          `在“XMind 8 文件”中选择不超过 ${LIMITS.fileBytes / (1024 * 1024)} MiB 的 .xmind 文件。各工作表分别新建并打开，文字、层级和可识别标记会保留；不保证兼容所有新版或专有格式，也不保证原始坐标、样式和扩展属性保真。损坏文件整批取消。`,
+          `在“XMind 8 文件”中选择不超过 ${fileMiB} MiB 的 .xmind 文件。各工作表分别新建并打开，文字、层级和可识别标记会保留；不保证兼容所有新版或专有格式，也不保证原始坐标、样式和扩展属性保真。损坏文件整批取消。`,
         ],
       },
       {
         title: '导出与导入 JSON',
         steps: [
-          '打开左侧“备份与恢复”，选择导出当前脑图或全空间。JSON 包含未删除脑图的节点、标记、折叠、节点位置与标签状态。',
-          '在“导入内容”中选择“JSON 备份”并选择 mindme JSON 文件。导入创建新副本、自动处理重名，并保留原脑图，不覆盖现有内容。',
+          '打开左侧“备份与恢复”，选择导出当前脑图或全空间。JSON 包含未删除脑图的节点、节点样式、标记、折叠、节点位置与标签状态；概括节点作为节点保留，但当前版本不保留跨节点连线。',
+          `在“导入内容”中选择“JSON 备份”，选择不超过 ${fileMiB} MiB 的 mindme JSON 文件。导入创建新副本、自动处理重名，并保留原脑图，不覆盖现有内容。`,
         ],
         notice: {
           title: 'JSON 不是完整备份',
-          text: 'JSON 不包含全部历史版本、回收站、待同步队列、冲突草稿或认证信息，不能替代服务端完整备份。不要仅凭导出 JSON 就清除浏览器数据。',
+          text: 'JSON 不包含全部历史版本、回收站、待同步队列、冲突草稿、跨节点连线或认证信息，不能替代服务端完整备份。不要仅凭导出 JSON 就清除浏览器数据。',
           caution: true,
         },
       },
@@ -282,7 +318,7 @@ export const helpArticles: HelpArticle[] = [
     title: '登录与账号恢复',
     summary: '用 Passkey 登录，在新设备上恢复访问。',
     keywords: 'passkey 登录 新设备 恢复码 账号 安全 生物识别',
-    related: ['sync', 'troubleshooting', 'import-backup'],
+    related: ['sync', 'agent', 'troubleshooting', 'import-backup'],
     sections: [
       {
         title: '使用 Passkey 登录',
@@ -290,6 +326,9 @@ export const helpArticles: HelpArticle[] = [
           '需要连接已配置的云端空间时，点击顶部“账号与同步”，选择“使用 Passkey 登录”，按浏览器和系统提示验证。纯本地使用不需要登录。',
           '在新设备上使用可访问同一空间的 Passkey；是否可用取决于系统凭据同步或跨设备验证方式。登录后保持联网，等待同步完成并核对脑图，再开始编辑。',
           '已登录时可从账号面板“添加 Passkey”，为其他可用设备登记访问方式。首次空间设置仅在界面开放时按管理员提供的设置流程完成。',
+        ],
+        paragraphs: [
+          '外部 Agent 使用独立凭据，不共享 Passkey、恢复码或浏览器会话；需要接入时见「外部 Agent 连接」。',
         ],
       },
       {
@@ -308,11 +347,62 @@ export const helpArticles: HelpArticle[] = [
     ],
   },
   {
+    id: 'agent',
+    title: '外部 Agent 连接',
+    summary: '给外部 Agent 创建独立授权，管理读取审批和写入提案。',
+    keywords:
+      'Agent 外部 连接 授权 MCP 提案 只读 写入 凭据 token 审批 撤销 访问摘要 AGENT_READONLY 默认开启',
+    related: ['account', 'sync', 'troubleshooting'],
+    sections: [
+      {
+        title: '默认开启与关闭',
+        paragraphs: [
+          '自托管部署默认开启外部 Agent 连接。登录后，左侧栏底部会出现「Agent 连接」；纯本地前端模式或未登录时不显示该入口。',
+          '如需关闭，在服务器私有环境文件中显式设置 AGENT_READONLY=false 并重新创建应用容器；仅重启不会重新读取 env_file。关闭时 /api/agent/* 返回 404，左侧栏仍显示「Agent 连接（未启用）」，点开可查看服务器开启步骤。',
+        ],
+      },
+      {
+        title: '创建连接与一次性凭据',
+        steps: [
+          '登录后打开左侧栏底部「Agent 连接」，填写连接名称、客户端类型和有效期。',
+          '选择授权范围（指定脑图，或包含以后新建脑图的全部脑图）和读取确认方式（授权范围内直接读取，或每次读取前在 Mindme 确认）。如需要让外部 Agent 提交修改提案，再勾选“允许该连接提交修改提案”。',
+          '确认内容可能进入外部 Agent、对话记录或模型服务后点击“创建连接”。生成的 mmr_… 凭据只显示一次，请立即复制到客户端安全位置；Mindme 只保存摘要，无法再次查看。',
+        ],
+      },
+      {
+        title: '批准读取与写入提案',
+        paragraphs: [
+          '“每次读取前在 Mindme 确认”的连接会把读取请求放入「待确认读取」。可批准仅本次、本次任务 15 分钟或拒绝；许可不能重放，撤销连接或过期后立即失效。',
+          '写入提案会显示在「待确认提案」，只允许新增节点和修改文字。确认前可改写文字或取消其中一项；「应用提案」会先保存“Agent 提案应用前版本”的历史版本，再整份原子应用；冲突或重复应用会被拒绝。',
+        ],
+      },
+      {
+        title: '接入 MCP 客户端',
+        paragraphs: [
+          '先在项目目录执行 npm run build:server，再设置环境变量运行 npm run agent:mcp：MINDME_AGENT_URL（默认 http://127.0.0.1:3180）和 MINDME_AGENT_TOKEN（创建连接时得到的 mmr_… 凭据）。',
+          '适配器只做 MCP 协议转换，通过应用接口访问当前连接授权范围；不直接读取 SQLite，不复用浏览器会话或 Passkey。',
+        ],
+      },
+      {
+        title: '撤销与安全',
+        paragraphs: [
+          '在「已创建的连接」中可以撤销连接，撤销后旧凭据和未使用许可立即失效；「访问摘要」保留最近 30 天的访问记录，只记录时间、操作、目标和结果，不保存正文或搜索词。',
+        ],
+        notice: {
+          title: '凭据只显示一次',
+          text: '不要把 Agent 凭据、Passkey 或恢复码放进截图、Issue 或日志；凭据泄露时立即撤销该连接并重新创建。外部 Agent 只能访问服务端已同步内容，本机未同步草稿不在授权范围内。',
+          caution: true,
+        },
+      },
+    ],
+  },
+  {
     id: 'troubleshooting',
     title: '常见问题与限制',
     summary: '排查数据差异、导入失败，了解历史与回收站边界。',
-    keywords: '限制 上限 XMind 站点数据 浏览器 Passkey 数据不同 历史 版本 回收站',
-    related: ['sync', 'account', 'import-backup'],
+    keywords:
+      '限制 上限 大图 节点 XMind 64 MiB 旧版本 刷新 站点数据 浏览器 Passkey 数据不同 历史 版本 回收站 连线 概括 Agent 凭据',
+    related: ['sync', 'account', 'agent', 'connectors-summary', 'import-backup'],
     sections: [
       {
         title: '不同设备看到的内容不一样',
@@ -333,20 +423,38 @@ export const helpArticles: HelpArticle[] = [
         ],
       },
       {
+        title: '外部 Agent 连接不可用',
+        paragraphs: [
+          '左侧显示「Agent 连接（未启用）」时，说明服务器显式设置了 AGENT_READONLY=false，或服务端仍是旧版本；按对话框提示修改私有配置并重新创建应用容器，仅重启不会重新读取 env_file。',
+          '凭据只显示一次，丢失或泄露时请撤销旧连接并重新创建；读取没有响应时检查连接是否过期、是否正在「待确认读取」中等待批准，以及服务端是否可达。',
+        ],
+      },
+      {
         title: '导入失败或达到上限',
         paragraphs: [
-          `XMind 需要 XMind 8 ZIP/XML 格式，JSON 需要 mindme 导出格式；文件最大 ${LIMITS.fileBytes / (1024 * 1024)} MiB。当前每图最多 ${LIMITS.nodes} 个节点、${LIMITS.depth} 层，空间最多 ${LIMITS.maps} 张图（含回收站）。可拆分内容、减少节点或先备份并整理不再需要的脑图；大图布局与导入速度还受设备性能影响。`,
+          `XMind 需要 XMind 8 ZIP/XML 格式，JSON 需要 mindme 导出格式；单个文件最大 ${fileMiB} MiB。当前每图最多 ${LIMITS.nodes} 个节点、${LIMITS.depth} 层，空间最多 ${LIMITS.maps} 张图（含回收站）。约 ${smoothNodeLimit} 个节点以内以流畅编辑为目标；接近 ${LIMITS.nodes} 个节点时仍可打开、导入、折叠和同步，但布局、编辑和保存会受设备性能影响，建议拆分脑图或折叠暂时不看的子分支。`,
         ],
+      },
+      {
+        title: '大图和旧版本兼容',
+        paragraphs: [
+          '超过 5000 个节点的脑图需要支持新上限的应用和服务端。同步大图前，请先刷新其他设备页面或升级到支持 50000 节点的新版本；旧版本应用或旧版服务端仍按每图 5000 个节点校验，会把大图视为超限。',
+        ],
+        notice: {
+          title: '大图先更新所有设备',
+          text: '如果其他设备仍在旧版本，先完成刷新或升级并确认同步正常，再继续编辑或导入接近上限的大图，避免旧版本拒绝保存或同步。',
+          caution: true,
+        },
       },
       {
         title: '历史版本和回收站怎么恢复',
         paragraphs: [
-          '顶部“历史版本”可查看自动版本。编辑满 5 分钟形成版本窗口，短会话离开时补存，最多保留 10 个；它不是每次按键的完整记录。选择“查看并恢复”后确认，当前内容会先保存为保护版本，恢复结果作为新修改参与同步。',
+          '顶部“历史版本”可查看自动版本。编辑满 5 分钟形成版本窗口，短会话离开时补存；普通脑图最多保留 10 个自动版本。历史快照会按节点规模自动裁剪：接近 50000 个节点的大图通常只保留约 2 个最新版本，并始终保留最新版本；它不是每次按键的完整记录。选择“查看并恢复”后确认，当前内容会先保存为保护版本，恢复结果作为新修改参与同步。',
           '左侧“回收站”可恢复删除的整张脑图，保留 30 天，到期清理。永久删除会移除该脑图的节点与历史，无法恢复；普通节点删除不单独进入回收站。',
         ],
         notice: {
           title: '保护记录也有保留上限',
-          text: '需要长期留存时另行导出内容。JSON 不包含历史或回收站，历史版本与回收站也不能替代完整服务端备份。',
+          text: '需要长期留存时另行导出内容；大图的历史版本会按节点规模裁剪。JSON 不包含历史或回收站，历史版本与回收站也不能替代完整服务端备份。',
           caution: true,
         },
       },
