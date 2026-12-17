@@ -1,11 +1,12 @@
 import { createHmac, randomBytes } from 'node:crypto'
 import type { SqlValue, StorageSql } from '../../shared/storage'
+import type { ProposalOp } from './proposals'
 
 /** 连接访问范围：指定脑图或全部脑图（含以后新建的脑图）。 */
 export type AgentScopeMode = 'specific' | 'all'
 /** 读取确认方式：授权范围内直接读取，或每次读取前由用户在 Mindme 确认。 */
 export type AgentConfirmMode = 'direct' | 'confirm'
-export type AgentPermission = 'read'
+export type AgentPermission = 'read' | 'write'
 export type AgentRequestStatus = 'pending' | 'granted' | 'denied' | 'expired'
 export type AgentPermitKind = 'once' | 'task'
 
@@ -129,7 +130,22 @@ CREATE TABLE IF NOT EXISTS agent_access (
 );
 CREATE INDEX IF NOT EXISTS agent_access_at ON agent_access(at);
 CREATE INDEX IF NOT EXISTS agent_requests_conn ON agent_requests(connection_id, status);
-CREATE INDEX IF NOT EXISTS agent_permits_conn ON agent_permits(connection_id);`
+CREATE INDEX IF NOT EXISTS agent_permits_conn ON agent_permits(connection_id);
+CREATE TABLE IF NOT EXISTS agent_proposals (
+  id TEXT PRIMARY KEY,
+  connection_id TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  map_id TEXT NOT NULL,
+  map_title TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  ops TEXT NOT NULL,
+  status TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  decided_at INTEGER,
+  applied_revision INTEGER
+);
+CREATE INDEX IF NOT EXISTS agent_proposals_conn ON agent_proposals(connection_id,status);`
 
 interface AgentDatabase {
   sql: StorageSql
@@ -166,6 +182,36 @@ interface RequestRow extends RowBase {
   expires_at: number
   decided_at: number | null
   permit_id: string | null
+}
+
+interface ProposalRow extends RowBase {
+  id: string
+  connection_id: string
+  request_id: string
+  map_id: string
+  map_title: string
+  summary: string
+  ops: string
+  status: string
+  created_at: number
+  expires_at: number
+  decided_at: number | null
+  applied_revision: number | null
+}
+
+export interface AgentProposalRecord {
+  id: string
+  connectionId: string
+  requestId: string
+  mapId: string
+  mapTitle: string
+  summary: string
+  ops: ProposalOp[]
+  status: 'pending' | 'applying' | 'applied' | 'denied' | 'expired' | 'conflict'
+  createdAt: number
+  expiresAt: number
+  decidedAt: number | null
+  appliedRevision: number | null
 }
 
 interface PermitRow extends RowBase {
@@ -718,14 +764,153 @@ export class AgentStore {
     else this.database.sql.exec('DELETE FROM agent_access WHERE subject=?', subject)
   }
   /** 后台清理：过期待办、过期许可和超过 30 天的访问摘要。 */
+  /** 写入提案权限独立授予，不由只读继承。 */
+  grantPermission(id: string, permission: AgentPermission, now: number) {
+    const row = this.database.sql
+      .exec<{ permissions: string }>('SELECT permissions FROM agent_connections WHERE id=?', id)
+      .toArray()[0]
+    if (!row) return false
+    const permissions = JSON.parse(row.permissions) as AgentPermission[]
+    if (permissions.includes(permission)) return true
+    this.database.sql.exec(
+      'UPDATE agent_connections SET permissions=?, auth_gen=auth_gen+1 WHERE id=?',
+      JSON.stringify([...permissions, permission]),
+      id,
+    )
+    return true
+  }
+  createProposal(input: {
+    connectionId: string
+    requestId: string
+    mapId: string
+    mapTitle: string
+    summary: string
+    ops: ProposalOp[]
+    now: number
+    ttlMs: number
+  }) {
+    const id = crypto.randomUUID()
+    this.database.sql.exec(
+      'INSERT INTO agent_proposals(id,connection_id,request_id,map_id,map_title,summary,ops,status,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
+      id,
+      input.connectionId,
+      input.requestId,
+      input.mapId,
+      input.mapTitle,
+      input.summary,
+      JSON.stringify(input.ops),
+      'pending',
+      input.now,
+      input.now + input.ttlMs,
+    )
+    return this.proposal(id)!
+  }
+  private proposalFrom(row: ProposalRow): AgentProposalRecord {
+    return {
+      id: row.id,
+      connectionId: row.connection_id,
+      requestId: row.request_id,
+      mapId: row.map_id,
+      mapTitle: row.map_title,
+      summary: row.summary,
+      ops: JSON.parse(row.ops) as ProposalOp[],
+      status: row.status as AgentProposalRecord['status'],
+      createdAt: row.created_at,
+      expiresAt: row.expires_at,
+      decidedAt: row.decided_at,
+      appliedRevision: row.applied_revision,
+    }
+  }
+  proposal(id: string) {
+    const row = this.database.sql
+      .exec<ProposalRow>('SELECT * FROM agent_proposals WHERE id=?', id)
+      .toArray()[0]
+    return row ? this.proposalFrom(row) : null
+  }
+  proposalForSubject(id: string, subject: string) {
+    const row = this.database.sql
+      .exec<ProposalRow & { subject: string }>(
+        'SELECT p.*, c.subject AS subject FROM agent_proposals p JOIN agent_connections c ON c.id=p.connection_id WHERE p.id=?',
+        id,
+      )
+      .toArray()[0]
+    return row && row.subject === subject ? this.proposalFrom(row) : null
+  }
+  listProposals(subject: string, now: number) {
+    this.expireProposals(now)
+    return this.database.sql
+      .exec<ProposalRow & { conn_name: string; client_type: string }>(
+        `SELECT p.*, c.name AS conn_name, c.client_type AS client_type
+         FROM agent_proposals p JOIN agent_connections c ON c.id=p.connection_id
+         WHERE c.subject=? AND p.status IN ('pending','applying') ORDER BY p.created_at, p.id`,
+        subject,
+      )
+      .toArray()
+      .map((row) => ({
+        ...this.proposalFrom(row),
+        connectionName: row.conn_name,
+        clientType: row.client_type,
+      }))
+  }
+  pendingProposalCount(connectionId: string) {
+    const row = this.database.sql
+      .exec<{ count: number }>(
+        "SELECT COUNT(*) AS count FROM agent_proposals WHERE connection_id=? AND status IN ('pending','applying')",
+        connectionId,
+      )
+      .toArray()[0]
+    return row?.count ?? 0
+  }
+  expireProposals(now: number) {
+    this.database.sql.exec(
+      "UPDATE agent_proposals SET status='expired' WHERE status='pending' AND expires_at<=?",
+      now,
+    )
+  }
+  /** 条件更新保证并发审批只有一次能进入 applying。 */
+  claimProposal(id: string, now: number) {
+    const row = this.database.sql
+      .exec<{ id: string }>(
+        "SELECT id FROM agent_proposals WHERE id=? AND status='pending' AND expires_at>?",
+        id,
+        now,
+      )
+      .toArray()[0]
+    if (!row) return false
+    this.database.sql.exec(
+      "UPDATE agent_proposals SET status='applying', decided_at=? WHERE id=? AND status='pending'",
+      now,
+      id,
+    )
+    return true
+  }
+  finishProposal(
+    id: string,
+    status: 'applied' | 'denied' | 'conflict',
+    revision: number | null,
+    now: number,
+  ) {
+    this.database.sql.exec(
+      'UPDATE agent_proposals SET status=?, applied_revision=?, decided_at=? WHERE id=?',
+      status,
+      revision,
+      now,
+      id,
+    )
+  }
   purge(now: number) {
     this.database.transaction(() => {
       this.expireRequests(now)
+      this.expireProposals(now)
       this.database.sql.exec(
         "DELETE FROM agent_requests WHERE status<>'pending' AND expires_at<=?",
         now - 3600 * 1000,
       )
       this.database.sql.exec('DELETE FROM agent_permits WHERE expires_at<=?', now - 3600 * 1000)
+      this.database.sql.exec(
+        "DELETE FROM agent_proposals WHERE status NOT IN ('pending','applying') AND expires_at<=?",
+        now - 3600 * 1000,
+      )
       this.database.sql.exec(
         'DELETE FROM agent_access WHERE at<=?',
         now - AGENT_LIMITS.accessRetentionMs,

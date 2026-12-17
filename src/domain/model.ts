@@ -231,7 +231,7 @@ export function validateSpace(space: Space) {
           safeId(version.id) &&
           Number.isFinite(version.at) &&
           version.content?.id === id &&
-          ['window', 'leave', 'restore'].includes(version.reason),
+          ['window', 'leave', 'restore', 'agent'].includes(version.reason),
         '历史版本数据不合法',
       )
       validateMap(version.content)

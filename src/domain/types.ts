@@ -106,7 +106,7 @@ export interface HistorySnapshot {
   schemaVersion: 1
   id: string
   at: number
-  reason: 'window' | 'leave' | 'restore'
+  reason: 'window' | 'leave' | 'restore' | 'agent'
   content: MapContent
 }
 export interface MindMap extends MapContent {

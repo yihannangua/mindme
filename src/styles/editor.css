@@ -2399,3 +2399,35 @@ button.primary:hover {
 .agent-result.pending {
   color: #a2792f;
 }
+
+/* Agent 写入提案确认 */
+.agent-proposal {
+  border-top: 1px solid #eef1f3;
+  padding: 10px 0;
+}
+.agent-proposal:first-of-type {
+  border-top: none;
+  padding-top: 0;
+}
+.agent-proposal p {
+  margin: 0 0 6px;
+  font-size: 12px;
+}
+.agent-proposal-items {
+  list-style: none;
+  margin: 6px 0 10px;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.agent-proposal-items li {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+.agent-proposal-items textarea {
+  width: 100%;
+  margin-top: 6px;
+  font: inherit;
+  font-size: 12px;
+}

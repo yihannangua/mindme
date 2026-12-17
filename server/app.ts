@@ -50,7 +50,7 @@ export function createMindmeServer(
   const database = new ServerDatabase(config.database),
     space = new PersonalSpace(database),
     passkeys = new PasskeyService(database, config.origin),
-    agent = new AgentService(database, { enabled: config.agentReadonly }),
+    agent = new AgentService(database, { enabled: config.agentReadonly, space }),
     agentHttp = new AgentHttp(agent),
     sockets = new Map<WebSocket, Session>()
   const ws = new WebSocketServer({ noServer: true, maxPayload: 4096 })
@@ -305,7 +305,11 @@ export function createMindmeServer(
       )
     }
     // 机器只读入口只接受独立 bearer 凭据，先于用户会话校验处理。
-    if (pathname === '/api/agent/read' || pathname.startsWith('/api/agent/read-requests/'))
+    if (
+      pathname === '/api/agent/read' ||
+      pathname === '/api/agent/propose' ||
+      pathname.startsWith('/api/agent/read-requests/')
+    )
       return config.agentReadonly ? agentHttp.machine(request) : json({ error: '接口不存在' }, 404)
     if (!valid || !session) return json({ error: '请先登录' }, 401)
     if (request.method !== 'GET' && !validCsrf(request, session))
