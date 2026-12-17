@@ -3,7 +3,7 @@ import type { Env } from '../env'
 import { json, readJson } from '../api/http'
 import { diffSpace } from '../../src/domain/operations'
 import { maintenance } from '../../src/domain/commands'
-import { clone, type Operation } from '../../src/domain/types'
+import { clone, LIMITS, type Operation } from '../../src/domain/types'
 import {
   mergeOperation,
   newServerState,
@@ -145,7 +145,7 @@ export class SpaceObject extends DurableObject<Env> {
     if (path !== '/api/sync' || request.method !== 'POST') return json({ error: '接口不存在' }, 404)
     let body: { schemaVersion: number; since: number; operations: Operation[] }
     try {
-      body = (await readJson(request, 24 * 1024 * 1024)) as typeof body
+      body = (await readJson(request, LIMITS.requestBytes)) as typeof body
       if (
         !body ||
         body.schemaVersion !== 1 ||

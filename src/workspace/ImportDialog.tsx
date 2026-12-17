@@ -4,6 +4,7 @@ import { parseOutline, type ImportResult } from '../importers/outline'
 import { parseXmindFile } from '../importers/xmind'
 import { parseBackup, type Backup } from '../importers/backup'
 import { message } from '../app/store'
+import { LIMITS } from '../domain/types'
 export function ImportDialog({
   close,
   importResult,
@@ -94,7 +95,7 @@ export function ImportDialog({
         <>
           <p className="muted">
             {mode === 'xmind'
-              ? '支持 XMind 8 的 .xmind 文件（20 MiB 以内）。全部脑图分别新建并打开；损坏文件整批取消。'
+              ? `支持 XMind 8 的 .xmind 文件（${LIMITS.fileBytes / (1024 * 1024)} MiB 以内）。全部脑图分别新建并打开；损坏文件整批取消。`
               : '导入单图或全空间备份，创建新副本并自动处理重名。保留原有脑图和标签。'}
           </p>
           <div className="file-drop">
@@ -119,7 +120,8 @@ export function ImportDialog({
                   await importResult(result, false)
                   complete(result)
                 } else {
-                  if (file.size > 20 * 1024 * 1024) throw new Error('备份文件超过 20 MiB')
+                  if (file.size > LIMITS.fileBytes)
+                    throw new Error(`备份文件超过 ${LIMITS.fileBytes / (1024 * 1024)} MiB`)
                   const backup = parseBackup(await file.text())
                   if (!alive.current) return
                   await importJson(backup)

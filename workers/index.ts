@@ -13,6 +13,7 @@ import {
 import { json, readJson, secureResponse } from './api/http'
 import { migrationAuthorized } from './api/migration'
 import { APP_VERSION } from '../src/version'
+import { LIMITS } from '../src/domain/types'
 import { storageFailure } from './api/failures'
 export { SpaceObject } from './space-object/SpaceObject'
 const object = (env: Env) => env.SPACE.get(env.SPACE.idFromName('personal-space-v1'))
@@ -25,7 +26,7 @@ const forward = async (request: Request, env: Env, session: Session, path?: stri
   let body: string | undefined
   if (request.method === 'POST' && (path ?? new URL(request.url).pathname) === '/api/sync') {
     try {
-      body = JSON.stringify(await readJson(request, 24 * 1024 * 1024))
+      body = JSON.stringify(await readJson(request, LIMITS.requestBytes))
     } catch {
       return json({ error: '同步格式不合法或请求过大' }, 400)
     }

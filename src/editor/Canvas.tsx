@@ -12,7 +12,6 @@ import {
 import { selectedForest } from '../domain/branches'
 import { summaryRangeIds } from '../domain/annotations'
 import type { Command } from '../domain/commands'
-import { children } from '../domain/model'
 import {
   visibleMarkerValues,
   type MapContent,
@@ -26,6 +25,7 @@ import {
   edgePath,
   layoutTree,
   measureNode,
+  type LayoutMetricCache,
   type LayoutNode,
   type TextMeasure,
 } from '../layout/tree'
@@ -62,6 +62,13 @@ interface Props {
 }
 function scopedMap(map: MindMap, scopeNodeId: string | null | undefined): MapContent {
   if (!scopeNodeId || scopeNodeId === map.rootId || !map.nodes[scopeNodeId]) return map
+  const index = new Map<string, string[]>()
+  for (const node of Object.values(map.nodes))
+    if (node.parentId) {
+      const siblings = index.get(node.parentId) ?? []
+      siblings.push(node.id)
+      index.set(node.parentId, siblings)
+    }
   const nodes: Record<string, (typeof map.nodes)[string]> = {}
   const visit = (id: string) => {
     const node = map.nodes[id]
@@ -71,7 +78,7 @@ function scopedMap(map: MindMap, scopeNodeId: string | null | undefined): MapCon
       ...(id === scopeNodeId ? { parentId: null, side: 0 } : {}),
       ...(node.parentId === scopeNodeId ? { side: 1 } : {}),
     }
-    for (const child of Object.values(map.nodes)) if (child.parentId === id) visit(child.id)
+    for (const child of index.get(id) ?? []) visit(child)
   }
   visit(scopeNodeId)
   return { ...map, rootId: scopeNodeId, nodes }
@@ -203,10 +210,17 @@ export function Canvas({
     }
   }, [canvasStyle])
   const viewMap = useMemo(() => scopedMap(map, scopeNodeId), [map, scopeNodeId])
+  const metricCache = useRef<LayoutMetricCache>(new Map()),
+    metricCacheMapId = useRef(map.id)
+  if (metricCacheMapId.current !== map.id) {
+    metricCache.current = new Map()
+    metricCacheMapId.current = map.id
+  }
   const layout = useMemo(
     () =>
       layoutTree(viewMap, {
         measureText,
+        metricCache: metricCache.current,
         style: canvasStyle,
         draft: edit
           ? {
@@ -253,6 +267,7 @@ export function Canvas({
     })
   }, [map.summaries, map.rootId, layout, measureText, canvasStyle])
   const summaryNodeBrackets = useMemo(() => {
+    if (!layout.hasSummaryNodes) return []
     return layout.nodes.flatMap((item) => {
       const summaryOf = item.node.summaryOf
       if (!summaryOf) return []
@@ -292,7 +307,8 @@ export function Canvas({
     }
   }, [])
   useLayoutEffect(() => {
-    const retained = retainSelection(selection, new Set(layout.nodes.map((item) => item.node.id)))
+    if (!selection.ids.length) return
+    const retained = retainSelection(selection, layout.byId)
     if (retained !== selection) selectionChanged(retained)
   }, [layout, selection, selectionChanged])
   const editWidth = edit ? layout.byId.get(edit.id)?.textWidth : undefined
@@ -852,12 +868,15 @@ export function Canvas({
     () => selectedForest(map, preview?.roots ?? []).ids,
     [map, preview?.roots],
   )
-  const displayNodes = layout.nodes.map((item) =>
-    movedIds.has(item.node.id) && preview
-      ? { ...item, x: item.x + preview.x, y: item.y + preview.y }
-      : item,
-  )
-  const displayById = new Map(displayNodes.map((item) => [item.node.id, item]))
+  const dragging = !!preview && movedIds.size > 0
+  const displayNodes = dragging
+      ? layout.nodes.map((item) =>
+          movedIds.has(item.node.id)
+            ? { ...item, x: item.x + preview!.x, y: item.y + preview!.y }
+            : item,
+        )
+      : layout.nodes,
+    displayById = dragging ? new Map(displayNodes.map((item) => [item.node.id, item])) : layout.byId
   const visible = displayNodes.filter(
     (item) =>
       item.node.id === edit?.id ||
@@ -934,12 +953,8 @@ export function Canvas({
         <g
           transform={`translate(${size.width / 2 + view.x} ${size.height / 2 + view.y}) scale(${view.zoom})`}
         >
-          {displayNodes
-            .filter(
-              (item) =>
-                item.node.parentId &&
-                (visibleIds.has(item.node.id) || visibleIds.has(item.node.parentId)),
-            )
+          {visible
+            .filter((item) => item.node.parentId)
             .map((item) => (
               <path
                 key={`edge-${item.node.id}`}
@@ -989,7 +1004,8 @@ export function Canvas({
             </g>
           ))}
           {visible.map((item) => {
-            const { node, width, height, lines, textLeft, textWidth, lineHeight } = item,
+            const { node, width, height, lines, textLeft, textWidth, lineHeight, hasChildren } =
+                item,
               root = node.parentId === null && !node.summaryOf,
               editing = edit?.id === node.id,
               markerCount = Object.keys(node.markers).length,
@@ -1150,7 +1166,7 @@ export function Canvas({
                     />
                   </foreignObject>
                 )}
-                {!!children(map, node.id).length && (
+                {hasChildren && (
                   <g
                     className="fold-control"
                     role="button"

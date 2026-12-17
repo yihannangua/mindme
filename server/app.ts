@@ -20,7 +20,7 @@ import {
   type Session,
 } from '../workers/auth/session'
 import { json, readJson, secureResponse } from '../workers/api/http'
-import type { Operation } from '../src/domain/types'
+import { LIMITS, type Operation } from '../src/domain/types'
 import type { ServerConfig } from './config'
 import { ServerDatabase } from './database'
 import { PasskeyService } from './passkeys'
@@ -343,7 +343,7 @@ export function createMindmeServer(
     if (pathname === '/api/sync' && request.method === 'POST') {
       let body: { schemaVersion: number; since: number; operations: Operation[] }
       try {
-        body = (await readJson(request, 24 * 1024 * 1024)) as typeof body
+        body = (await readJson(request, LIMITS.requestBytes)) as typeof body
         if (
           !body ||
           body.schemaVersion !== 1 ||
@@ -368,7 +368,7 @@ export function createMindmeServer(
       if (value !== undefined) headers.set(key, Array.isArray(value) ? value.join(', ') : value)
     const method = incoming.method ?? 'GET'
     if (['GET', 'HEAD'].includes(method)) return new Request(url, { method, headers })
-    const max = url.pathname.startsWith('/auth/') ? 16000 : 24 * 1024 * 1024
+    const max = url.pathname.startsWith('/auth/') ? 16000 : LIMITS.requestBytes
     if (Number(headers.get('content-length')) > max) {
       incoming.resume()
       throw new RangeError('请求超过容量上限')

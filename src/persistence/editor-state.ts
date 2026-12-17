@@ -1,3 +1,4 @@
+import { LIMITS } from '../domain/types'
 export interface CanvasView {
   x: number
   y: number
@@ -39,7 +40,7 @@ export class EditorStateStorage {
         result.selectedId = value.selectedId
       if (
         Array.isArray(value.selectedIds) &&
-        value.selectedIds.length <= 5000 &&
+        value.selectedIds.length <= LIMITS.nodes &&
         value.selectedIds.every((id: unknown) => typeof id === 'string')
       )
         result.selectedIds = [...new Set<string>(value.selectedIds)]

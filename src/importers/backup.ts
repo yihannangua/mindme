@@ -38,7 +38,7 @@ export function exportBackup(space: Space, now: number, mapId?: string): Backup 
   }
 }
 export function parseBackup(text: string): Backup {
-  assert(text.length <= LIMITS.fileBytes, '备份文件超过 20 MiB')
+  assert(text.length <= LIMITS.fileBytes, `备份文件超过 ${LIMITS.fileBytes / (1024 * 1024)} MiB`)
   let value: Backup
   try {
     value = JSON.parse(text)

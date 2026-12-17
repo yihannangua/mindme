@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto'
 import { describe, expect, it } from 'vitest'
 import { LocalDatabase, validateSnapshot } from '../../src/persistence/database'
 import { emptySpace, LIMITS, type LocalSnapshot } from '../../src/domain/types'
+import { diffSpace } from '../../src/domain/operations'
 import { first, operation, seed } from '../helpers'
 const snapshot = (): LocalSnapshot => {
   const space = seed()
@@ -191,6 +192,44 @@ describe('IndexedDB 本地事务与恢复', () => {
     await db.save(value)
     expect(await db.load()).toEqual(value)
     db.close()
+  })
+  it('增量保存按变更更新归一化节点、标记、历史和脑图元数据', async () => {
+    const name = crypto.randomUUID(),
+      db = await LocalDatabase.open(name),
+      value = snapshot(),
+      map = first(value.space),
+      next = structuredClone(value)
+    await db.save(value)
+    next.deviceSeq++
+    next.space.maps[map.id].title = '增量改字'
+    next.space.maps[map.id].nodes[map.rootId].text = '增量改字'
+    next.space.maps[map.id].nodes[map.rootId].markers.flag = 'blue'
+    next.space.maps[map.id].nodes.child = {
+      ...next.space.maps[map.id].nodes[map.rootId],
+      id: 'child',
+      parentId: map.rootId,
+      text: '新增节点',
+    }
+    next.space.maps[map.id].updatedAt = 9000
+    const changes = diffSpace(value.space, next.space)
+    await db.save(next, { changes })
+    const reopened = await LocalDatabase.open(name)
+    expect(await reopened.load()).toEqual(next)
+    expect(await reopened.get('nodes', [map.id, map.rootId])).toMatchObject({ text: '增量改字' })
+    expect(await reopened.get('markers', [map.id, map.rootId])).toEqual({ flag: 'blue' })
+    expect(await reopened.get('nodes', [map.id, 'child'])).toMatchObject({ text: '新增节点' })
+    expect(await reopened.get('maps', map.id)).toMatchObject({ updatedAt: 9000 })
+    // 再增量删除新增节点，确认 store 同步清理。
+    const removed = structuredClone(next)
+    removed.deviceSeq++
+    delete removed.space.maps[map.id].nodes.child
+    removed.space.maps[map.id].updatedAt = 9100
+    await reopened.save(removed, { changes: diffSpace(next.space, removed.space) })
+    expect(await reopened.get('nodes', [map.id, 'child'])).toBeUndefined()
+    expect(await reopened.get('markers', [map.id, 'child'])).toBeUndefined()
+    expect(await reopened.get('maps', map.id)).toMatchObject({ updatedAt: 9100 })
+    db.close()
+    reopened.close()
   })
   it('损坏快照保留原文并隔离，不能当作首次安装覆盖', async () => {
     const name = crypto.randomUUID(),

@@ -4,7 +4,9 @@ import {
   clone,
   equal,
   SCHEMA_VERSION,
+  type Change,
   type LocalSnapshot,
+  type MindMap,
   type Space,
 } from '../domain/types'
 
@@ -20,10 +22,16 @@ const STORES = [
   'metadata',
   'quarantine',
 ] as const
+export interface SaveOptions {
+  // 应用层已完成校验并通过 diff 得到变更时，可跳过全量扫描与重复校验。
+  changes?: Change[]
+  validated?: boolean
+}
 export class LocalDatabase {
   private generation = 0
   private lastSaved: LocalSnapshot | null = null
   private lastServerSpace: Space | undefined
+  private fullSync = true
   private constructor(private db: IDBDatabase) {}
   static open(name = 'mindme.v1'): Promise<LocalDatabase> {
     return new Promise((resolve, reject) => {
@@ -64,6 +72,7 @@ export class LocalDatabase {
       validateSnapshot(value)
       this.lastSaved = clone({ ...value, serverSpace: undefined })
       this.lastServerSpace = value.serverSpace
+      this.fullSync = false
       return value
     } catch (error) {
       await new Promise<void>((resolve, reject) => {
@@ -119,8 +128,9 @@ export class LocalDatabase {
         )
     })
   }
-  save(snapshot: LocalSnapshot): Promise<void> {
-    validateSnapshot(snapshot)
+  save(snapshot: LocalSnapshot, options: SaveOptions = {}): Promise<void> {
+    if (!options.validated) validateSnapshot(snapshot)
+    const full = options.changes === undefined || !this.lastSaved || this.fullSync
     return new Promise((resolve, reject) => {
       const tx = this.db.transaction(
         STORES.filter((name) => name !== 'quarantine'),
@@ -138,71 +148,187 @@ export class LocalDatabase {
       tx.objectStore('metadata').put(this.generation + 1, 'generation')
       tx.objectStore('metadata').put(snapshot, 'snapshot')
       const before = this.lastSaved
+      const beforeMaps = before?.space.maps ?? {}
+      const currentMaps = snapshot.space.maps
       const syncRecords = <T>(
-        store: (typeof STORES)[number],
+        table: IDBObjectStore,
         previous: Record<string, T>,
         current: Record<string, T>,
         key: (id: string) => IDBValidKey = (id) => id,
       ) => {
-        const table = tx.objectStore(store)
         for (const id of Object.keys(previous))
           if (!Object.hasOwn(current, id)) table.delete(key(id))
         for (const [id, value] of Object.entries(current))
-          if (!equal(previous[id], value)) table.put(value, key(id))
+          if (!Object.hasOwn(previous, id) || !equal(previous[id], value)) table.put(value, key(id))
       }
-      const maps = (value: LocalSnapshot | null) =>
-        Object.fromEntries(
-          Object.values(value?.space.maps ?? {}).map(
-            ({ nodes: _nodes, history: _history, ...map }) => [map.id, map],
+      const mapMeta = (map: MindMap) => {
+        const { nodes: _nodes, history: _history, ...meta } = map
+        return meta
+      }
+      const currentMeta = Object.fromEntries(
+        Object.values(currentMaps).map((map) => [map.id, mapMeta(map)]),
+      )
+      const previousMeta = Object.fromEntries(
+        Object.values(beforeMaps).map((map) => [map.id, mapMeta(map)]),
+      )
+      const mapsTable = tx.objectStore('maps'),
+        tabsTable = tx.objectStore('tabs'),
+        nodesTable = tx.objectStore('nodes'),
+        markersTable = tx.objectStore('markers'),
+        snapshotsTable = tx.objectStore('snapshots'),
+        trashTable = tx.objectStore('trash'),
+        outboxTable = tx.objectStore('outbox')
+      const trashEntry = (map: MindMap | undefined) =>
+        map && map.deletedAt !== null ? { mapId: map.id, deletedAt: map.deletedAt } : null
+      const syncHistory = (
+        previous: MindMap['history'] = [],
+        current: MindMap['history'] = [],
+        mapId: string,
+      ) => {
+        const previousIds = new Set(previous.map((version) => version.id)),
+          currentIds = new Set(current.map((version) => version.id))
+        for (const id of previousIds) if (!currentIds.has(id)) snapshotsTable.delete([mapId, id])
+        for (const version of current)
+          if (!previousIds.has(version.id)) snapshotsTable.put(version, [mapId, version.id])
+      }
+      const syncMapFull = (mapId: string) => {
+        const previous = beforeMaps[mapId],
+          current = currentMaps[mapId],
+          previousNodes = previous?.nodes ?? {},
+          currentNodes = current?.nodes ?? {}
+        for (const id of Object.keys(previousNodes))
+          if (!Object.hasOwn(currentNodes, id)) {
+            nodesTable.delete([mapId, id])
+            markersTable.delete([mapId, id])
+          }
+        for (const [id, node] of Object.entries(currentNodes)) {
+          if (!Object.hasOwn(previousNodes, id) || !equal(previousNodes[id], node))
+            nodesTable.put(node, [mapId, id])
+          const previousNode = previousNodes[id]
+          if (!previousNode || !equal(previousNode.markers, node.markers))
+            markersTable.put(node.markers, [mapId, id])
+        }
+        syncHistory(previous?.history, current?.history, mapId)
+      }
+      if (full) {
+        syncRecords(mapsTable, previousMeta, currentMeta)
+        syncRecords(tabsTable, before?.space.tabs ?? {}, snapshot.space.tabs)
+        syncRecords(
+          trashTable,
+          Object.fromEntries(
+            Object.values(beforeMaps).flatMap((map) => {
+              const entry = trashEntry(map)
+              return entry ? [[map.id, entry] as const] : []
+            }),
+          ),
+          Object.fromEntries(
+            Object.values(currentMaps).flatMap((map) => {
+              const entry = trashEntry(map)
+              return entry ? [[map.id, entry] as const] : []
+            }),
           ),
         )
-      syncRecords('maps', maps(before), maps(snapshot))
-      syncRecords('tabs', before?.space.tabs ?? {}, snapshot.space.tabs)
-      syncRecords(
-        'outbox',
-        Object.fromEntries((before?.outbox ?? []).map((op) => [op.opId, op])),
-        Object.fromEntries(snapshot.outbox.map((op) => [op.opId, op])),
-      )
-      const trash = (value: LocalSnapshot | null) =>
-        Object.fromEntries(
-          Object.values(value?.space.maps ?? {})
-            .filter((map) => map.deletedAt !== null)
-            .map((map) => [map.id, { mapId: map.id, deletedAt: map.deletedAt }]),
-        )
-      syncRecords('trash', trash(before), trash(snapshot))
-      for (const mapId of new Set([
-        ...Object.keys(before?.space.maps ?? {}),
-        ...Object.keys(snapshot.space.maps),
-      ])) {
-        const previous = before?.space.maps[mapId],
-          current = snapshot.space.maps[mapId]
-        const key = (id: string) => [mapId, id]
-        syncRecords('nodes', previous?.nodes ?? {}, current?.nodes ?? {}, key)
-        const markers = (nodes: NonNullable<typeof previous>['nodes']) =>
-          Object.fromEntries(Object.values(nodes).map((node) => [node.id, node.markers]))
-        syncRecords('markers', markers(previous?.nodes ?? {}), markers(current?.nodes ?? {}), key)
-        syncRecords(
-          'snapshots',
-          Object.fromEntries((previous?.history ?? []).map((version) => [version.id, version])),
-          Object.fromEntries((current?.history ?? []).map((version) => [version.id, version])),
-          key,
-        )
+        for (const mapId of new Set([...Object.keys(beforeMaps), ...Object.keys(currentMaps)]))
+          syncMapFull(mapId)
+      } else {
+        const touchedMaps = new Set<string>(),
+          touchedTabs = new Set<string>(),
+          touchedHistory = new Set<string>(),
+          touchedNodes = new Map<string, Set<string>>(),
+          fullMaps = new Set<string>()
+        for (const change of options.changes!) {
+          const { mapId, nodeId, field } = change
+          touchedMaps.add(mapId)
+          if (field === '$map') {
+            fullMaps.add(mapId)
+            continue
+          }
+          if (field === '$tab' || field.startsWith('tab:')) {
+            touchedTabs.add(mapId)
+            continue
+          }
+          if (field === 'history-add') {
+            touchedHistory.add(mapId)
+            continue
+          }
+          if (nodeId) {
+            const ids = touchedNodes.get(mapId) ?? new Set<string>()
+            ids.add(nodeId)
+            touchedNodes.set(mapId, ids)
+          }
+        }
+        for (const mapId of touchedMaps) {
+          const previous = beforeMaps[mapId],
+            current = currentMaps[mapId]
+          if (!current) mapsTable.delete(mapId)
+          else if (!previous || !equal(mapMeta(previous), currentMeta[mapId]))
+            mapsTable.put(currentMeta[mapId], mapId)
+          const entry = trashEntry(current)
+          const previousEntry = trashEntry(previous)
+          if (!entry) trashTable.delete(mapId)
+          else if (!previousEntry || !equal(previousEntry, entry)) trashTable.put(entry, mapId)
+        }
+        for (const mapId of touchedTabs) {
+          const tab = snapshot.space.tabs[mapId]
+          if (!tab) tabsTable.delete(mapId)
+          else {
+            const previous = before?.space.tabs[mapId]
+            if (!previous || !equal(previous, tab)) tabsTable.put(tab, mapId)
+          }
+        }
+        for (const mapId of fullMaps) syncMapFull(mapId)
+        for (const [mapId, ids] of touchedNodes) {
+          if (fullMaps.has(mapId)) continue
+          const previous = beforeMaps[mapId],
+            current = currentMaps[mapId]
+          for (const nodeId of ids) {
+            const previousNode = previous?.nodes[nodeId],
+              currentNode = current?.nodes[nodeId]
+            if (!currentNode) {
+              if (previousNode) {
+                nodesTable.delete([mapId, nodeId])
+                markersTable.delete([mapId, nodeId])
+              }
+              continue
+            }
+            if (!previousNode || !equal(previousNode, currentNode))
+              nodesTable.put(currentNode, [mapId, nodeId])
+            if (!previousNode || !equal(previousNode.markers, currentNode.markers))
+              markersTable.put(currentNode.markers, [mapId, nodeId])
+          }
+        }
+        for (const mapId of touchedHistory)
+          if (!fullMaps.has(mapId))
+            syncHistory(beforeMaps[mapId]?.history, currentMaps[mapId]?.history, mapId)
+      }
+      const previousOutbox = Object.fromEntries((before?.outbox ?? []).map((op) => [op.opId, op]))
+      const currentOutbox = new Map(snapshot.outbox.map((op) => [op.opId, op]))
+      for (const id of Object.keys(previousOutbox))
+        if (!currentOutbox.has(id)) outboxTable.delete(id)
+      for (const op of snapshot.outbox) {
+        const previous = previousOutbox[op.opId]
+        if (!previous || previous.state !== op.state || previous.attempts !== op.attempts)
+          outboxTable.put(op, op.opId)
       }
       tx.oncomplete = () => {
         this.generation++
-        this.lastSaved = clone({ ...snapshot, serverSpace: undefined })
+        this.fullSync = false
+        // 应用层快照写入后不再原地修改；共享引用避免每次保存重复克隆整张空间。
+        this.lastSaved = { ...snapshot, serverSpace: undefined }
         this.lastServerSpace = snapshot.serverSpace
         resolve()
       }
       tx.onerror = () => {
         /* 等待 abort，确保不会在回滚前报告成功。 */
       }
-      tx.onabort = () =>
+      tx.onabort = () => {
+        this.fullSync = true
         reject(
           conflict
             ? new Error('其他页面已修改本地数据。请先导出当前草稿，再重新打开本页，避免覆盖')
             : (tx.error ?? new Error('本地保存失败，可能是磁盘空间不足或浏览器限制')),
         )
+      }
     })
   }
 }

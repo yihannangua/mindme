@@ -1,6 +1,6 @@
 import { execute, maintenance, type Command } from '../domain/commands'
 import { migrateLegacySummaries } from '../domain/annotations'
-import { initialSpace, validateSpace } from '../domain/model'
+import { assertName, initialSpace, validateSpace } from '../domain/model'
 import {
   applyChanges,
   diffSpace,
@@ -13,6 +13,7 @@ import {
   clone,
   equal,
   LIMITS,
+  type Change,
   type Context,
   type LocalSnapshot,
   type Operation,
@@ -192,14 +193,19 @@ export class AppStore {
     this.queue = promise.catch(() => undefined)
     return promise
   }
-  private async persist(snapshot: LocalSnapshot, atomic = false, applied?: () => void) {
+  private async persist(
+    snapshot: LocalSnapshot,
+    atomic = false,
+    applied?: () => void,
+    changes?: Change[],
+  ) {
     const previous = this.view.snapshot
     this.emit({ ...(atomic ? {} : { snapshot }), status: 'saving', error: '' })
     // 选中和键盘输入跟随内存内容发布，不等待 IndexedDB 的保存确认。
     if (!atomic) applied?.()
     try {
       assert(this.database, '本地数据库尚未就绪')
-      await this.database.save(snapshot)
+      await this.database.save(snapshot, { changes, validated: true })
       // 保存期间可能已有更新的内存快照发布；旧保存完成时不能把新编辑回滚。
       if (atomic ? this.view.snapshot === previous : this.view.snapshot === snapshot) {
         this.unpersisted = false
@@ -242,7 +248,7 @@ export class AppStore {
       const snapshot = this.forkSnapshot()
       assert(snapshot, '本地数据尚未就绪')
       const next = transform(commandOwnsClone ? snapshot.space : clone(snapshot.space))
-      validateSpace(next)
+      if (!commandOwnsClone) validateSpace(next, { history: false })
       const changes = diffSpace(snapshot.space, next)
       if (!changes.length) return
       snapshot.localTabs ??= {}
@@ -269,7 +275,7 @@ export class AppStore {
       }
       snapshot.space = next
       snapshot.outbox.push(operation)
-      await this.persist(snapshot, atomic, applied)
+      await this.persist(snapshot, atomic, applied, changes)
       if (trackUndo && mapId && atomic) {
         this.undo.set(mapId, [...(this.undo.get(mapId) ?? []), undoEntry(changes)].slice(-100))
         this.redo.delete(mapId)
@@ -330,7 +336,7 @@ export class AppStore {
       })
       source.get(mapId)!.pop()
       destination.set(mapId, [...(destination.get(mapId) ?? []), entry])
-      await this.persist(snapshot)
+      await this.persist(snapshot, false, undefined, changes)
     })
   }
   editorDraft(draft: LocalSnapshot['editorDraft'] | null) {
@@ -369,15 +375,29 @@ export class AppStore {
         node = map?.nodes[nodeId]
       assert(map && node, '节点不存在')
       assert(node.text === original, '编辑期间另一设备修改了文字，请复制草稿后重新编辑')
-      const next = clone(snapshot.space)
-      next.maps[mapId].nodes[nodeId].text = text
-      next.maps[mapId].updatedAt = Date.now()
-      if (nodeId === next.maps[mapId].rootId) next.maps[mapId].title = text.trim()
-      validateSpace(next)
-      const changes = diffSpace(snapshot.space, next)
+      assert(typeof text === 'string' && text.length <= LIMITS.text, '节点文字过长')
+      // 文字编辑只影响一个节点；浅拷贝共享未变化节点，避免每次确认都深拷贝整张大图。
+      const updatedAt = Date.now(),
+        nextNode = { ...node, text },
+        nextMap = {
+          ...map,
+          updatedAt,
+          nodes: { ...map.nodes, [nodeId]: nextNode },
+          ...(nodeId === map.rootId ? { title: text.trim() } : {}),
+        },
+        next: Space = { ...snapshot.space, maps: { ...snapshot.space.maps, [mapId]: nextMap } }
+      if (nodeId === map.rootId) {
+        assert(nextMap.title === text, '中心主题与脑图名称必须一致')
+        assertName(next, nextMap.title, mapId)
+      }
+      const changes: Change[] = []
+      if (text !== original)
+        changes.push({ mapId, nodeId, field: 'text', before: original, after: text })
+      if (nodeId === map.rootId && nextMap.title !== map.title)
+        changes.push({ mapId, field: 'title', before: map.title, after: nextMap.title })
       if (!changes.length) {
         delete snapshot.editorDraft
-        return this.serial(() => this.persist(snapshot))
+        return this.serial(() => this.persist(snapshot, false, undefined, []))
       }
       snapshot.deviceSeq++
       snapshot.space = next
@@ -408,7 +428,9 @@ export class AppStore {
       const snapshot = this.forkSnapshot()
       assert(snapshot, '本地数据尚未就绪')
       delete snapshot.editorDraft
-      await this.persist(snapshot)
+      const changes =
+        snapshot.space === prepared.space ? prepared.outbox.at(-1)!.changes : undefined
+      await this.persist(snapshot, false, undefined, changes)
     })
   }
 
@@ -539,7 +561,11 @@ export class AppStore {
           space.tabs[mapId].open = open
       snapshot.space = space
       snapshot.serverSeq = response.seq
-      if (!equal(snapshot, this.view.snapshot)) await this.persist(snapshot)
+      const previous = this.view.snapshot
+      if (!equal(snapshot, previous)) {
+        const changes = previous ? diffSpace(previous.space, snapshot.space) : undefined
+        await this.persist(snapshot, false, undefined, changes)
+      }
     })
   }
   outboxState(ids: string[], state: Operation['state'], reason?: string) {
@@ -559,7 +585,7 @@ export class AppStore {
               text: JSON.stringify(op.changes, null, 2),
             })
         }
-      await this.persist(snapshot)
+      await this.persist(snapshot, false, undefined, [])
     })
   }
   rekeyRejected(ids: string[]) {
@@ -571,7 +597,7 @@ export class AppStore {
           op.opId = uuid()
           op.state = 'retry'
         }
-      await this.persist(snapshot)
+      await this.persist(snapshot, false, undefined, [])
     })
   }
   discardDraft(id: string) {
@@ -581,7 +607,7 @@ export class AppStore {
       const draft = snapshot.drafts.find((draft) => draft.id === id)
       snapshot.drafts = snapshot.drafts.filter((draft) => draft.id !== id)
       if (draft) snapshot.outbox = snapshot.outbox.filter((op) => op.opId !== draft.opId)
-      await this.persist(snapshot)
+      await this.persist(snapshot, false, undefined, [])
     })
   }
 }

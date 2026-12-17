@@ -222,7 +222,7 @@ export const helpArticles: HelpArticle[] = [
       {
         title: '导入 XMind 8 文件',
         paragraphs: [
-          '在“XMind 8 文件”中选择不超过 20 MiB 的 .xmind 文件。各工作表分别新建并打开，文字、层级和可识别标记会保留；不保证兼容所有新版或专有格式，也不保证原始坐标、样式和扩展属性保真。损坏文件整批取消。',
+          `在“XMind 8 文件”中选择不超过 ${LIMITS.fileBytes / (1024 * 1024)} MiB 的 .xmind 文件。各工作表分别新建并打开，文字、层级和可识别标记会保留；不保证兼容所有新版或专有格式，也不保证原始坐标、样式和扩展属性保真。损坏文件整批取消。`,
         ],
       },
       {
@@ -335,7 +335,7 @@ export const helpArticles: HelpArticle[] = [
       {
         title: '导入失败或达到上限',
         paragraphs: [
-          `XMind 需要 XMind 8 ZIP/XML 格式，JSON 需要 mindme 导出格式；文件最大 20 MiB。当前每图最多 ${LIMITS.nodes} 个节点、${LIMITS.depth} 层，空间最多 ${LIMITS.maps} 张图（含回收站）。可拆分内容、减少节点或先备份并整理不再需要的脑图；大图布局与导入速度还受设备性能影响。`,
+          `XMind 需要 XMind 8 ZIP/XML 格式，JSON 需要 mindme 导出格式；文件最大 ${LIMITS.fileBytes / (1024 * 1024)} MiB。当前每图最多 ${LIMITS.nodes} 个节点、${LIMITS.depth} 层，空间最多 ${LIMITS.maps} 张图（含回收站）。可拆分内容、减少节点或先备份并整理不再需要的脑图；大图布局与导入速度还受设备性能影响。`,
         ],
       },
       {

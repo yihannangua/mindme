@@ -9,7 +9,7 @@ import {
   validateMap,
 } from '../../src/domain/model'
 import { applyChanges, diffSpace, guardedChanges, undoEntry } from '../../src/domain/operations'
-import { clone, MARKERS } from '../../src/domain/types'
+import { clone, MARKERS, trimHistorySnapshots } from '../../src/domain/types'
 import { ctx, edit, first, seed } from '../helpers'
 
 describe('领域命令与不变量', () => {
@@ -212,6 +212,26 @@ describe('历史和回收站', () => {
     expect(first(space).history).toHaveLength(2)
     for (let i = 0; i < 15; i++) saveVersion(first(space), ctx(400000 + i), 'window', true)
     expect(first(space).history).toHaveLength(10)
+  })
+  it('大图历史按节点预算裁剪，至少保留最新版本', () => {
+    const nodes = Object.fromEntries(
+      Array.from({ length: 50000 }, (_, index) => [`n-${index}`, { id: `n-${index}` }]),
+    ) as unknown as Record<string, never>
+    const versions = Array.from({ length: 10 }, (_, index) => ({
+      schemaVersion: 1 as const,
+      id: `version-${index}`,
+      at: index,
+      reason: 'window' as const,
+      content: { id: 'map', title: '图', rootId: 'n-0', nodes, deletedAt: null },
+    }))
+    // 50k 图在 100k 节点预算内最多保留 2 个完整快照。
+    const trimmed = trimHistorySnapshots(versions, 50000)
+    expect(trimmed.map((version) => version.id)).toEqual(['version-8', 'version-9'])
+    // 单个历史快照本身就超过预算时仍保留最新版本。
+    nodes.extra = { id: 'extra' } as never
+    expect(trimHistorySnapshots(versions, 50000).map((version) => version.id)).toEqual([
+      'version-9',
+    ])
   })
   it('版本满额时恢复先锁定目标，再存当前内容', () => {
     let space = seed()

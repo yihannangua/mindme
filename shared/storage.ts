@@ -7,7 +7,7 @@ export interface StorageSql {
 }
 import { diffSpace } from '../src/domain/operations'
 import { nameKey } from '../src/domain/model'
-import { equal, type Change, type MindMap, type Space } from '../src/domain/types'
+import { equal, LIMITS, type Change, type MindMap, type Space } from '../src/domain/types'
 import type { ServerState } from '../src/sync/protocol'
 
 const schema = `CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -218,8 +218,8 @@ export function persistState(
       ),
   )
 }
-export const MAX_DELTA_CHANGES = 30000
-export const MAX_DELTA_BYTES = 4 * 1024 * 1024
+export const MAX_DELTA_CHANGES = LIMITS.deltaChanges
+export const MAX_DELTA_BYTES = LIMITS.deltaBytes
 export function readDelta(sql: StorageSql, since: number, seq: number) {
   if (since <= 0 || since > seq) return null
   if (since === seq) return []
