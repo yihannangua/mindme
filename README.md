@@ -1,6 +1,6 @@
 # mindme
 
-支持离线编辑与实时同步的自托管脑图应用，当前版本为 **0.1.18**。前端可独立在本地使用；需要跨设备同步时，可部署 Node.js、SQLite 和 WebSocket 后端，并使用 Passkey 登录。
+支持离线编辑与实时同步的自托管脑图应用，当前版本为 **0.1.19**。前端可独立在本地使用；需要跨设备同步时，可部署 Node.js、SQLite 和 WebSocket 后端，并使用 Passkey 登录。
 
 ![mindme 演示脑图](docs/images/editor.png)
 
@@ -14,6 +14,7 @@
 - Markdown 大纲与 XMind 8 导入，单图/全空间 JSON 备份，历史版本和回收站。
 - IndexedDB 本地保存、待同步队列、断网编辑及联网重试；构建后的应用壳支持已访问设备离线加载。
 - 可选 Node.js/SQLite 后端提供跨设备增量同步、WebSocket 通知、Passkey、离线恢复码和会话续期。
+- 自托管后端支持外部 Agent 连接：默认开启，可创建独立凭据、授权读取范围与确认方式，并可接收确认后写入提案。
 
 ## 技术栈
 
@@ -61,6 +62,19 @@ node --env-file=.env dist-server/index.js
 ```
 
 `--fresh` 仅用于真正空白的新数据库，已有数据时会拒绝。打开 `http://localhost:3180`，输入命令生成的 15 分钟设置令牌，完成 Passkey 登记并妥善保存恢复码。令牌和恢复码都不应出现在 Issue、截图或日志附件中。
+
+## 外部 Agent 连接
+
+自托管后端默认开启外部 Agent 连接；未设置 `AGENT_READONLY` 即为开启，只有显式设置 `AGENT_READONLY=false` 才关闭。登录后，在左侧栏底部打开「Agent 连接」创建连接：选择授权脑图、读取确认方式，以及是否允许提交修改提案。创建成功后只会显示一次 `mmr_…` 凭据，请保存到客户端安全位置。
+
+关闭时界面仍会显示「Agent 连接（未启用）」并说明服务器开启步骤，同时 `/api/agent/*` 返回 404。修改该配置后需要重新创建应用容器，仅重启不会重新读取 env_file。
+
+MCP stdio 适配器需要先构建服务端：
+
+```bash
+npm run build:server
+MINDME_AGENT_URL=http://127.0.0.1:3180 MINDME_AGENT_TOKEN=mmr_... npm run agent:mcp
+```
 
 ## 数据存储
 
