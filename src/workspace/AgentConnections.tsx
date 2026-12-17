@@ -97,17 +97,19 @@ async function request<T>(path: string, init: RequestInit = {}) {
   return body
 }
 
-/** 外部 Agent 只读连接管理：创建、撤销、逐次审批与访问摘要。 */
+/** 外部 Agent 连接与提案管理：创建、撤销、逐次审批、写入提案与访问摘要。 */
 export function AgentConnections({
   close,
   csrf,
   maps,
   notify,
+  enabled,
 }: {
   close: () => void
   csrf: string
   maps: { id: string; title: string }[]
   notify: (text: string) => void
+  enabled: boolean
 }) {
   const [connections, setConnections] = useState<ConnectionView[]>([])
   const [approvals, setApprovals] = useState<ApprovalView[]>([])
@@ -147,6 +149,7 @@ export function AgentConnections({
   }, [])
 
   useEffect(() => {
+    if (!enabled) return
     void load().catch((caught: unknown) =>
       setError(caught instanceof Error ? caught.message : '读取 Agent 连接失败'),
     )
@@ -155,7 +158,32 @@ export function AgentConnections({
       void load().catch(() => undefined)
     }, 4000)
     return () => clearInterval(timer)
-  }, [load])
+  }, [enabled, load])
+
+  if (!enabled)
+    return (
+      <Dialog title="Agent 连接（未启用）" close={close} wide>
+        <p className="muted">
+          外部 Agent 连接当前在服务端未启用。自托管部署默认开启；当前实例可能显式设置了{' '}
+          <code>AGENT_READONLY=false</code>，或仍在使用旧版服务端。
+        </p>
+        <section className="agent-card">
+          <h3>如何在服务器上开启</h3>
+          <ol className="agent-enable-steps">
+            <li>
+              在服务器私有环境文件中删除 <code>AGENT_READONLY=false</code>，或改为{' '}
+              <code>AGENT_READONLY=true</code>。从旧版本升级的用户无需新增变量，默认即开启。
+            </li>
+            <li>重新创建应用容器（仅重启不会重新读取 env_file）。</li>
+            <li>刷新本页并重新登录，再返回左侧栏「Agent 连接」创建授权连接。</li>
+          </ol>
+          <p className="muted">
+            可通过 <code>/api/health</code> 与 <code>/auth/session</code> 的{' '}
+            <code>agentReadonly</code> 字段确认是否开启。部署步骤见项目文档《自托管部署》。
+          </p>
+        </section>
+      </Dialog>
+    )
 
   const post = (path: string, body: unknown) =>
     request(path, {
@@ -258,10 +286,10 @@ export function AgentConnections({
   const mapTitle = (mapId: string) => maps.find((map) => map.id === mapId)?.title ?? mapId
 
   return (
-    <Dialog title="Agent 只读连接" close={close} wide>
+    <Dialog title="Agent 连接" close={close} wide>
       <p className="muted">
-        外部 Agent 使用独立凭据，只能读取你明确授权的服务端已同步内容；不共享浏览器会话、Passkey
-        或恢复码。撤销连接或过期后立即停止新的读取。
+        外部 Agent 使用独立凭据，只能访问你明确授权的服务端已同步内容，写入提案仍需你逐份确认；
+        不共享浏览器会话、Passkey 或恢复码。撤销连接或过期后立即停止新的访问。
       </p>
       {error && (
         <p role="alert" className="error-message">
@@ -296,7 +324,7 @@ export function AgentConnections({
       )}
 
       <section className="agent-card">
-        <h3>创建只读连接</h3>
+        <h3>创建连接</h3>
         <label className="field-label" htmlFor="agent-name">
           连接名称
         </label>

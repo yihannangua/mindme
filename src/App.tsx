@@ -1009,10 +1009,10 @@ export default function App() {
               <BookOpen size={14} />
               使用指南
             </button>
-            {session?.agentReadonly && (
+            {session?.authenticated && (
               <button onClick={() => openDialog('agent')}>
                 <Bot size={14} />
-                Agent 连接
+                Agent 连接{!session.agentReadonly && '（未启用）'}
               </button>
             )}
             {!!state.snapshot.drafts.length && (
@@ -1856,6 +1856,7 @@ export default function App() {
           csrf={session?.csrf ?? ''}
           maps={maps.map((map) => ({ id: map.id, title: map.title }))}
           notify={notify}
+          enabled={session?.agentReadonly === true}
         />
       )}
       {dialog === 'drafts' && (

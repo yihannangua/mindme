@@ -505,3 +505,19 @@ test('两端批量拖拽挂接整批同步，另一端保持后代层级并收�
     await b.close()
   }
 })
+
+test('外部 Agent 连接默认开启并从侧栏打开授权界面', async ({ browser }) => {
+  const context = await browser.newContext()
+  try {
+    await login(context)
+    const page = await context.newPage()
+    await page.goto(base)
+    const entry = page.getByRole('button', { name: 'Agent 连接', exact: true })
+    await expect(entry).toBeVisible({ timeout: 20000 })
+    await entry.click()
+    await expect(page.getByRole('heading', { name: 'Agent 连接', exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: '创建连接', exact: true })).toBeVisible()
+  } finally {
+    await context.close()
+  }
+})

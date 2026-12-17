@@ -39,7 +39,7 @@ async function fixture(agentEnabled = true) {
     DATABASE_PATH: join(dir, 'mindme.sqlite'),
     STATIC_DIR: staticDir,
     PORT: '0',
-    AGENT_READONLY: agentEnabled ? 'true' : undefined,
+    AGENT_READONLY: agentEnabled ? undefined : 'false',
   })
   const app = createMindmeServer(config, { verifyIdentity: async () => 'agent-subject' })
   await new Promise<void>((resolve) => app.http.listen(0, '127.0.0.1', resolve))

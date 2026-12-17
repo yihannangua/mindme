@@ -444,6 +444,18 @@ describe('完整空间迁移、重启与恢复', () => {
     ).not.toThrow()
   })
 
+  it('外部 Agent 默认开启，只有显式 AGENT_READONLY=false 才关闭', () => {
+    const base = {
+      NODE_ENV: 'development',
+      PUBLIC_ORIGIN: 'http://localhost:3180',
+      SESSION_SECRET: secret,
+      AUTH_MODE: 'passkey',
+    }
+    expect(configFromEnv(base).agentReadonly).toBe(true)
+    expect(configFromEnv({ ...base, AGENT_READONLY: 'true' }).agentReadonly).toBe(true)
+    expect(configFromEnv({ ...base, AGENT_READONLY: 'false' }).agentReadonly).toBe(false)
+  })
+
   it('Passkey 首次设置仅在已迁移空间提供一次性挑战，不暴露 Google 配置', async () => {
     const { app, config, request } = await fixture()
     config.authMode = 'passkey'
