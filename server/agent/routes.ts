@@ -28,6 +28,16 @@ export class AgentHttp {
       }
       return response(this.service.read(auth.connection, body))
     }
+    if (pathname === '/api/agent/propose') {
+      if (request.method !== 'POST') return json({ error: '请求方法不支持' }, 405)
+      let body: unknown
+      try {
+        body = await readJson(request, MAX_BODY)
+      } catch {
+        return json({ error: '请求格式不合法或超过容量上限' }, 413)
+      }
+      return response(this.service.propose(auth.connection, body))
+    }
     const status = pathname.match(/^\/api\/agent\/read-requests\/([^/]+)$/)
     if (status && request.method === 'GET')
       return response(this.service.requestStatus(auth.connection, status[1]))
@@ -81,6 +91,23 @@ export class AgentHttp {
       const body = await read()
       if (body === null) return json({ error: '请求格式不合法' }, 400)
       return response(this.service.clearAccessLog(session.sub, body))
+    }
+    if (pathname === '/api/agent/proposals') {
+      if (request.method !== 'GET') return json({ error: '请求方法不支持' }, 405)
+      return response(this.service.listProposals(session.sub))
+    }
+    const proposalDetail = pathname.match(/^\/api\/agent\/proposals\/([^/]+)$/)
+    if (proposalDetail) {
+      if (request.method !== 'GET') return json({ error: '请求方法不支持' }, 405)
+      if (!idPattern.test(proposalDetail[1])) return json({ error: '提案标识不合法' }, 400)
+      return response(this.service.proposalDetail(session.sub, proposalDetail[1]))
+    }
+    const proposalDecision = pathname.match(/^\/api\/agent\/proposals\/([^/]+)\/decision$/)
+    if (proposalDecision) {
+      if (request.method !== 'POST') return json({ error: '请求方法不支持' }, 405)
+      const body = await read()
+      if (body === null) return json({ error: '请求格式不合法' }, 400)
+      return response(this.service.decideProposal(session.sub, proposalDecision[1], body))
     }
     return json({ error: '接口不存在' }, 404)
   }

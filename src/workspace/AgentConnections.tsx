@@ -38,6 +38,33 @@ interface AccessEntry {
   at: number
 }
 
+interface ProposalItem {
+  kind: 'add' | 'text'
+  nodeId?: string
+  parentId?: string
+  path: { id: string; text: string }[]
+  before?: string
+  after: string
+}
+
+interface ProposalView {
+  id: string
+  mapId: string
+  mapTitle: string
+  summary: string
+  status: string
+  createdAt: number
+  expiresAt: number
+  connectionName?: string
+  clientType?: string
+  items: ProposalItem[]
+}
+
+interface ProposalDraftItem {
+  text: string
+  include: boolean
+}
+
 const actionLabels: Record<string, string> = {
   mindme_list_maps: '列出授权脑图',
   mindme_search_nodes: '搜索节点',
@@ -85,6 +112,8 @@ export function AgentConnections({
   const [connections, setConnections] = useState<ConnectionView[]>([])
   const [approvals, setApprovals] = useState<ApprovalView[]>([])
   const [entries, setEntries] = useState<AccessEntry[]>([])
+  const [proposals, setProposals] = useState<ProposalView[]>([])
+  const [drafts, setDrafts] = useState<Record<string, ProposalDraftItem[]>>({})
   const [error, setError] = useState('')
   const [credential, setCredential] = useState('')
   const [pendingRevoke, setPendingRevoke] = useState('')
@@ -95,16 +124,26 @@ export function AgentConnections({
   const [confirmMode, setConfirmMode] = useState<'direct' | 'confirm'>('confirm')
   const [expiresInDays, setExpiresInDays] = useState('')
   const [acknowledged, setAcknowledged] = useState(false)
+  const [allowWrite, setAllowWrite] = useState(false)
 
   const load = useCallback(async () => {
-    const [connectionData, approvalData, logData] = await Promise.all([
+    const [connectionData, approvalData, logData, proposalData] = await Promise.all([
       request<{ connections: ConnectionView[] }>('/api/agent/connections'),
       request<{ approvals: ApprovalView[] }>('/api/agent/approvals'),
       request<{ entries: AccessEntry[] }>('/api/agent/access-log'),
+      request<{ proposals: ProposalView[] }>('/api/agent/proposals'),
     ])
     setConnections(connectionData.connections)
     setApprovals(approvalData.approvals)
     setEntries(logData.entries)
+    setProposals(proposalData.proposals)
+    setDrafts((current) => {
+      const next = { ...current }
+      for (const proposal of proposalData.proposals)
+        if (!next[proposal.id])
+          next[proposal.id] = proposal.items.map((item) => ({ text: item.after, include: true }))
+      return next
+    })
   }, [])
 
   useEffect(() => {
@@ -149,12 +188,14 @@ export function AgentConnections({
         confirmMode,
         expiresInDays: expiresInDays ? Number(expiresInDays) : null,
         acknowledgeExternal: acknowledged,
+        allowWrite,
       })
       const result = created as { credential: string }
       setCredential(result.credential)
       setName('')
       setSelected([])
       setAcknowledged(false)
+      setAllowWrite(false)
       setExpiresInDays('')
     })
 
@@ -175,6 +216,32 @@ export function AgentConnections({
         })
       },
       decision === 'deny' ? '已拒绝本次读取' : '已批准读取',
+    )
+
+  const decideProposal = (proposal: ProposalView, decision: 'apply' | 'deny') =>
+    run(
+      async () => {
+        if (decision === 'deny') {
+          await post(`/api/agent/proposals/${proposal.id}/decision`, { decision: 'deny' })
+          return
+        }
+        const items =
+          drafts[proposal.id] ?? proposal.items.map((item) => ({ text: item.after, include: true }))
+        const ops = proposal.items.flatMap((item, index) => {
+          const draft = items[index]
+          if (!draft?.include) return []
+          const text = draft.text.trim()
+          if (!text) throw new Error('提案中存在空白文字，请填写或移除该项')
+          return [
+            item.kind === 'text'
+              ? { type: 'text' as const, nodeId: item.nodeId, text }
+              : { type: 'add' as const, parentId: item.parentId, text },
+          ]
+        })
+        if (!ops.length) throw new Error('请至少保留一项提案内容')
+        await post(`/api/agent/proposals/${proposal.id}/decision`, { decision: 'apply', ops })
+      },
+      decision === 'deny' ? '已拒绝提案' : '提案已应用',
     )
 
   const revoke = (connection: ConnectionView) =>
@@ -323,6 +390,14 @@ export function AgentConnections({
           />
           我了解脑图内容可能进入外部 Agent、对话记录或模型服务，且发送后无法收回。
         </label>
+        <label className="agent-check">
+          <input
+            type="checkbox"
+            checked={allowWrite}
+            onChange={(event) => setAllowWrite(event.target.checked)}
+          />
+          允许该连接提交修改提案（新增节点或改写文字，仍需你逐份确认后才会生效）
+        </label>
         <div className="dialog-actions">
           <button className="primary" disabled={!csrf} onClick={() => void create()}>
             创建连接
@@ -380,6 +455,81 @@ export function AgentConnections({
         ))}
       </section>
 
+      <section className="agent-card">
+        <h3>待确认提案（{proposals.length}）</h3>
+        <p className="muted">
+          提案不会直接修改脑图；确认后整份应用，应用前自动保存历史版本。可修改文字或取消其中一项。
+        </p>
+        {proposals.length === 0 && <p className="muted">暂无待确认提案。</p>}
+        {proposals.map((proposal) => {
+          const items =
+            drafts[proposal.id] ??
+            proposal.items.map((item) => ({ text: item.after, include: true }))
+          return (
+            <div className="agent-proposal" key={proposal.id}>
+              <p>
+                <b>{proposal.connectionName ?? '外部 Agent'}</b> · {proposal.mapTitle}
+              </p>
+              <p className="muted">
+                {proposal.summary} · 到期 {date(proposal.expiresAt)}
+              </p>
+              <ul className="agent-proposal-items">
+                {proposal.items.map((item, index) => (
+                  <li key={`${proposal.id}-${index}`}>
+                    <label className="agent-check">
+                      <input
+                        type="checkbox"
+                        checked={items[index]?.include ?? true}
+                        onChange={(event) =>
+                          setDrafts((current) => ({
+                            ...current,
+                            [proposal.id]: items.map((entry, position) =>
+                              position === index
+                                ? { ...entry, include: event.target.checked }
+                                : entry,
+                            ),
+                          }))
+                        }
+                      />
+                      {item.kind === 'text' ? '改写' : '新增'}：
+                      {item.path.map((entry) => entry.text).join(' / ')}
+                    </label>
+                    {item.kind === 'text' && <p className="muted">原文字：{item.before ?? ''}</p>}
+                    <textarea
+                      rows={2}
+                      value={items[index]?.text ?? item.after}
+                      onChange={(event) =>
+                        setDrafts((current) => ({
+                          ...current,
+                          [proposal.id]: items.map((entry, position) =>
+                            position === index ? { ...entry, text: event.target.value } : entry,
+                          ),
+                        }))
+                      }
+                    />
+                  </li>
+                ))}
+              </ul>
+              <div className="button-row">
+                <button
+                  className="primary"
+                  disabled={!csrf}
+                  onClick={() => void decideProposal(proposal, 'apply')}
+                >
+                  应用提案
+                </button>
+                <button
+                  className="danger"
+                  disabled={!csrf}
+                  onClick={() => void decideProposal(proposal, 'deny')}
+                >
+                  拒绝
+                </button>
+              </div>
+            </div>
+          )
+        })}
+      </section>
       <section className="agent-card">
         <h3>已创建的连接（{connections.length}）</h3>
         {connections.length === 0 && <p className="muted">还没有创建连接。</p>}

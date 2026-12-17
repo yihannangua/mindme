@@ -1,6 +1,9 @@
 import { loadState } from '../../shared/state'
 import type { ServerState } from '../../src/sync/protocol'
 import type { ServerDatabase } from '../database'
+import type { PersonalSpace } from '../space'
+import { PROPOSAL_LIMITS, ProposalError, applyProposal, conflicts, normalizeOps } from './proposals'
+import type { AgentProposalRecord } from './store'
 import {
   AGENT_ACTIONS,
   AGENT_LIMITS,
@@ -75,9 +78,12 @@ export class AgentService {
   private readonly rate = new Map<string, number[]>()
   constructor(
     private readonly database: ServerDatabase,
-    private readonly options: { enabled: boolean; pepper?: string; now?: () => number } = {
-      enabled: false,
-    },
+    private readonly options: {
+      enabled: boolean
+      space?: PersonalSpace
+      pepper?: string
+      now?: () => number
+    } = { enabled: false },
   ) {
     this.store = new AgentStore(database, { pepper: options.pepper })
   }
@@ -510,6 +516,7 @@ export class AgentService {
           'confirmMode',
           'expiresInDays',
           'acknowledgeExternal',
+          'allowWrite',
         ],
         '请求',
       )
@@ -543,7 +550,9 @@ export class AgentService {
       } else if (body.mapIds !== undefined && (!Array.isArray(body.mapIds) || body.mapIds.length))
         invalid('全部脑图范围不能预选具体脑图')
       const now = this.now()
-      const { connection, token } = this.store.createConnection({
+      if (body.allowWrite !== undefined && typeof body.allowWrite !== 'boolean')
+        invalid('allowWrite 不合法')
+      const created = this.store.createConnection({
         subject,
         name,
         clientType: body.clientType,
@@ -553,6 +562,12 @@ export class AgentService {
         expiresAt: expiresInDays === null ? null : now + expiresInDays * 86400000,
         now,
       })
+      const token = created.token
+      let connection = created.connection
+      if (body.allowWrite === true) {
+        this.store.grantPermission(connection.id, 'write', now)
+        connection = this.store.getConnection(connection.id) ?? connection
+      }
       return {
         status: 201,
         body: {
@@ -565,6 +580,196 @@ export class AgentService {
       if (error instanceof InvalidRequest)
         return { status: 400, body: { error: error.message, code: 'INVALID_REQUEST' } }
       return { status: 400, body: { error: '创建连接失败', code: 'INVALID_REQUEST' } }
+    }
+  }
+  /** 外部 Agent 提交写入提案；只创建待确认记录，不直接修改脑图。 */
+  propose(connection: AgentConnection, body: unknown): AgentHttpResult {
+    if (!connection.permissions.includes('write'))
+      return { status: 403, body: { error: '该连接没有写入提案权限', code: 'FORBIDDEN' } }
+    try {
+      if (!plainObject(body)) invalid('请求体必须是对象')
+      strictKeys(body, ['apiVersion', 'requestId', 'action', 'params'], '请求')
+      if (body.apiVersion !== 1) invalid('apiVersion 必须是 1')
+      if (!safeRequestId(body.requestId)) invalid('requestId 不合法')
+      if (body.action !== 'mindme_propose_changes') invalid('action 不被允许')
+      if (!plainObject(body.params)) invalid('params 必须是对象')
+      const params = body.params
+      strictKeys(params, ['mapId', 'summary', 'ops'], 'params')
+      if (!safeMapId(params.mapId)) invalid('mapId 不合法')
+      if (typeof params.summary !== 'string') invalid('summary 必须是文字')
+      const summary = params.summary.trim()
+      if (!summary || summary.length > PROPOSAL_LIMITS.summary)
+        invalid(`summary 必须为 1–${PROPOSAL_LIMITS.summary} 字`)
+      const now = this.now()
+      if (this.store.pendingProposalCount(connection.id) >= PROPOSAL_LIMITS.pendingPerConnection)
+        return {
+          status: 429,
+          body: { error: '待确认提案过多，请先在 Mindme 处理', code: 'TOO_MANY_REQUESTS' },
+        }
+      const state = loadState(this.database.sql)
+      const baseScope = this.connectionScope(connection, state)
+      if (baseScope.mode === 'maps' && !baseScope.mapIds.includes(params.mapId as string))
+        return { status: 404, body: { error: '目标不存在或不可见', code: 'NOT_FOUND' } }
+      const { map, ops } = normalizeOps(state, params.mapId as string, params.ops)
+      const proposal = this.store.createProposal({
+        connectionId: connection.id,
+        requestId: body.requestId,
+        mapId: map.id,
+        mapTitle: map.title,
+        summary,
+        ops,
+        now,
+        ttlMs: PROPOSAL_LIMITS.ttlMs,
+      })
+      this.store.recordAccess({
+        subject: connection.subject,
+        connectionId: connection.id,
+        action: 'mindme_propose_changes',
+        target: map.id,
+        result: 'ok',
+        at: now,
+      })
+      return {
+        status: 201,
+        body: {
+          apiVersion: 1,
+          proposalId: proposal.id,
+          status: proposal.status,
+          expiresAt: proposal.expiresAt,
+        },
+      }
+    } catch (error) {
+      if (error instanceof InvalidRequest)
+        return { status: 400, body: { error: error.message, code: 'INVALID_REQUEST' } }
+      if (error instanceof ProposalError)
+        return {
+          status: error.code === 'not_found' ? 404 : error.code === 'too_large' ? 413 : 400,
+          body: {
+            error: error.code === 'not_found' ? '目标不存在或不可见' : error.message,
+            code: error.code === 'not_found' ? 'NOT_FOUND' : 'INVALID_PROPOSAL',
+          },
+        }
+      return { status: 400, body: { error: '提案创建失败', code: 'INVALID_PROPOSAL' } }
+    }
+  }
+  private publicProposal(
+    proposal: AgentProposalRecord & {
+      connectionName?: string
+      clientType?: string
+    },
+  ) {
+    return {
+      id: proposal.id,
+      mapId: proposal.mapId,
+      mapTitle: proposal.mapTitle,
+      summary: proposal.summary,
+      status: proposal.status,
+      createdAt: proposal.createdAt,
+      expiresAt: proposal.expiresAt,
+      connectionName: proposal.connectionName,
+      clientType: proposal.clientType,
+      items: proposal.ops.map((op) =>
+        op.type === 'text'
+          ? {
+              kind: 'text' as const,
+              nodeId: op.nodeId,
+              path: op.path,
+              before: op.before,
+              after: op.text,
+            }
+          : {
+              kind: 'add' as const,
+              parentId: op.parentId,
+              path: op.path,
+              after: op.text,
+            },
+      ),
+    }
+  }
+  listProposals(subject: string): AgentHttpResult {
+    return {
+      status: 200,
+      body: {
+        proposals: this.store
+          .listProposals(subject, this.now())
+          .map((proposal) => this.publicProposal(proposal)),
+      },
+    }
+  }
+  proposalDetail(subject: string, id: string): AgentHttpResult {
+    const proposal = this.store.proposalForSubject(id, subject)
+    if (!proposal) return { status: 404, body: { error: '提案不存在', code: 'NOT_FOUND' } }
+    return { status: 200, body: { proposal: this.publicProposal(proposal) } }
+  }
+  /** 用户确认或拒绝提案；应用前重检目标与上下文，整份应用或全部停止。 */
+  decideProposal(subject: string, id: string, body: unknown): AgentHttpResult {
+    try {
+      if (!plainObject(body)) invalid('请求体必须是对象')
+      strictKeys(body, ['decision', 'ops'], '请求')
+      if (body.decision !== 'apply' && body.decision !== 'deny') invalid('审批决定不合法')
+      if (body.ops !== undefined && !Array.isArray(body.ops)) invalid('ops 不合法')
+      const now = this.now()
+      const existing = this.store.proposalForSubject(id, subject)
+      if (!existing) return { status: 404, body: { error: '提案不存在', code: 'NOT_FOUND' } }
+      if (existing.status !== 'pending' || existing.expiresAt <= now)
+        return { status: 409, body: { error: '提案已处理或已过期', code: 'PROPOSAL_UNAVAILABLE' } }
+      const state = loadState(this.database.sql)
+      // 未编辑时直接使用提案创建时的快照（含 before/parentText），
+      // 只有用户改写内容时才重新校验并生成新快照。
+      let ops = existing.ops
+      if (body.decision === 'apply' && body.ops !== undefined) {
+        const edited = normalizeOps(state, existing.mapId, body.ops).ops
+        ops = edited.map((op) => {
+          if (op.type === 'text') {
+            const stored = existing.ops.find(
+              (candidate) => candidate.type === 'text' && candidate.nodeId === op.nodeId,
+            )
+            return stored && stored.type === 'text' ? { ...op, before: stored.before } : op
+          }
+          const stored = existing.ops.find(
+            (candidate) => candidate.type === 'add' && candidate.parentId === op.parentId,
+          )
+          return stored && stored.type === 'add' ? { ...op, parentText: stored.parentText } : op
+        })
+      }
+      if (!this.store.claimProposal(id, now))
+        return { status: 409, body: { error: '提案已处理或已过期', code: 'PROPOSAL_UNAVAILABLE' } }
+      if (body.decision === 'deny') {
+        this.store.finishProposal(id, 'denied', null, now)
+        return { status: 200, body: { ok: true, status: 'denied' } }
+      }
+      if (!this.options.space) {
+        this.store.finishProposal(id, 'conflict', null, now)
+        return { status: 409, body: { error: '服务端未启用写入', code: 'PROPOSAL_UNAVAILABLE' } }
+      }
+      const proposal: AgentProposalRecord = { ...existing, ops }
+      const conflict = conflicts(state, proposal)
+      if (conflict) {
+        this.store.finishProposal(id, 'conflict', null, now)
+        return { status: 409, body: { error: conflict, code: 'PROPOSAL_CONFLICT' } }
+      }
+      let applied: ReturnType<typeof applyProposal>
+      try {
+        applied = applyProposal({ space: this.options.space, seq: state.seq, proposal, ops, now })
+      } catch {
+        this.store.finishProposal(id, 'conflict', null, now)
+        return {
+          status: 409,
+          body: { error: '写入失败，未应用任何修改', code: 'PROPOSAL_CONFLICT' },
+        }
+      }
+      if (!applied.ok) {
+        this.store.finishProposal(id, 'conflict', null, now)
+        return { status: 409, body: { error: applied.reason, code: 'PROPOSAL_CONFLICT' } }
+      }
+      this.store.finishProposal(id, 'applied', applied.seq, now)
+      return { status: 200, body: { ok: true, status: 'applied', revision: applied.seq } }
+    } catch (error) {
+      if (error instanceof InvalidRequest)
+        return { status: 400, body: { error: error.message, code: 'INVALID_REQUEST' } }
+      if (error instanceof ProposalError)
+        return { status: 400, body: { error: error.message, code: 'INVALID_PROPOSAL' } }
+      return { status: 400, body: { error: '提案处理失败', code: 'INVALID_PROPOSAL' } }
     }
   }
   publicConnection(connection: AgentConnection) {

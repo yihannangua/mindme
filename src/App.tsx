@@ -1695,7 +1695,9 @@ export default function App() {
                       ? '恢复前保护版本'
                       : version.reason === 'leave'
                         ? '离开时补存'
-                        : '自动版本'}
+                        : version.reason === 'agent'
+                          ? 'Agent 提案应用前版本'
+                          : '自动版本'}
                   </p>
                 </div>
                 <button

@@ -174,6 +174,7 @@ describe('MCP stdio 薄适配器', () => {
       'mindme_get_map_outline',
       'mindme_get_subtree',
       'mindme_list_maps',
+      'mindme_propose_changes',
       'mindme_search_nodes',
     ])
 

@@ -86,6 +86,41 @@ const tools = [
     },
   },
   {
+    name: 'mindme_propose_changes',
+    description:
+      '提交写入提案（新增节点或修改文字），不会直接修改脑图；需用户在 Mindme 确认后才应用。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        mapId,
+        summary: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 200,
+          description: '一句话说明修改目的',
+        },
+        ops: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 100,
+          items: {
+            type: 'object',
+            properties: {
+              type: { type: 'string', enum: ['add', 'text'] },
+              parentId: { type: 'string', description: 'add 时的父节点 ID' },
+              nodeId: { type: 'string', description: 'text 时的目标节点 ID' },
+              text: { type: 'string', minLength: 1, maxLength: 2000 },
+            },
+            required: ['type', 'text'],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ['mapId', 'summary', 'ops'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'mindme_get_map_batch',
     description: '分批读取整张授权脑图。仅在用户明确要求读取整图时使用；每页返回游标与是否完整。',
     inputSchema: {
@@ -188,6 +223,28 @@ async function read(
   return { status: 408, body: { error: '等待用户确认超时', code: 'APPROVAL_TIMEOUT' } }
 }
 
+async function propose(input: Record<string, unknown>, signal?: AbortSignal) {
+  const response = await fetch(`${baseUrl}/api/agent/propose`, {
+    method: 'POST',
+    headers: headers(),
+    body: JSON.stringify({
+      apiVersion: 1,
+      requestId: crypto.randomUUID(),
+      action: 'mindme_propose_changes',
+      params: input,
+    }),
+    signal,
+  })
+  const text = await response.text()
+  let body: Record<string, unknown>
+  try {
+    body = JSON.parse(text) as Record<string, unknown>
+  } catch {
+    body = { error: '响应格式不合法' }
+  }
+  return { status: response.status, body }
+}
+
 const server = new Server(
   { name: 'mindme-readonly', version: '0.1.0' },
   { capabilities: { tools: {} } },
@@ -205,7 +262,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     }
   const input = (request.params.arguments ?? {}) as Record<string, unknown>
   try {
-    const result = await read(name, input, extra.signal)
+    const result =
+      name === 'mindme_propose_changes'
+        ? await propose(input, extra.signal)
+        : await read(name, input, extra.signal)
     const text = JSON.stringify(result.body)
     return result.status === 200
       ? { content: [{ type: 'text', text }] }
