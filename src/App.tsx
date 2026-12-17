@@ -83,6 +83,8 @@ import { AgentConnections } from './workspace/AgentConnections'
 import { shortcutGroups, shortcutKey, shortcutPlatform } from './workspace/Shortcuts'
 import { startAuthentication, startRegistration } from '@simplewebauthn/browser'
 import { APP_VERSION } from './version'
+import { hasAvailableUpdate, updateMonitor } from './app/update'
+import { UpdateGuide } from './workspace/UpdateGuide'
 
 const date = (at: number) =>
   new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(at)
@@ -103,7 +105,9 @@ async function authPost<T>(path: string, body: unknown, csrf?: string): Promise<
 }
 export default function App() {
   const state = useSyncExternalStore(appStore.subscribe, appStore.getSnapshot),
-    space = state.snapshot?.space
+    space = state.snapshot?.space,
+    updateState = useSyncExternalStore(updateMonitor.subscribe, updateMonitor.getSnapshot),
+    availableUpdate = hasAvailableUpdate(updateState) ? updateState.latest : null
   const initialWorkspace = useRef(loadWorkspace())
   const [activeId, changeActiveId] = useState(() => editorState.activeMap()),
     [selection, setSelection] = useState(() => restoreSelection(editorState.map(activeId))),
@@ -189,6 +193,10 @@ export default function App() {
   )
   useEffect(() => {
     void appStore.init()
+  }, [])
+  useEffect(() => {
+    updateMonitor.start()
+    return () => updateMonitor.stop()
   }, [])
   useEffect(() => {
     if (!state.snapshot) return
@@ -916,6 +924,17 @@ export default function App() {
           个人空间 <ChevronRight size={12} />
         </span>
         <div className="top-right">
+          {availableUpdate && (
+            <button
+              className="update-notice"
+              onClick={() => setDialog('update')}
+              aria-label={`发现新版本 v${availableUpdate.version}，查看更新方式`}
+              title={`发现新版本 v${availableUpdate.version}`}
+            >
+              <RefreshCw size={13} aria-hidden="true" />
+              <span>发现新版本 v{availableUpdate.version}</span>
+            </button>
+          )}
           <span className={`save-state ${state.status === 'error' ? 'danger' : ''}`}>
             {state.status !== 'error' && (state.status === 'saving' || state.pendingTasks > 0)
               ? '正在本地保存…'
@@ -1523,6 +1542,13 @@ export default function App() {
             <X size={12} />
           </button>
         </div>
+      )}
+      {dialog === 'update' && availableUpdate && (
+        <UpdateGuide
+          latest={availableUpdate}
+          currentVersion={APP_VERSION}
+          close={() => setDialog('')}
+        />
       )}
       {dialog === 'import' && (
         <ImportDialog

@@ -324,6 +324,23 @@ describe('应用状态与保存确认', () => {
       )
     },
   )
+  it('刷新前等待本地保存并重试未落盘快照', async () => {
+    const store = new AppStore()
+    await store.init()
+    const map = first(store.getSnapshot().snapshot!.space)
+    const failSave = vi
+      .spyOn(LocalDatabase.prototype, 'save')
+      .mockRejectedValueOnce(new Error('测试保存失败'))
+    await expect(
+      store.command(map.id, { type: 'text', nodeId: map.rootId, text: '刷新前保存' }),
+    ).rejects.toThrow('测试保存失败')
+    expect(store.hasUnpersisted).toBe(true)
+    failSave.mockRestore()
+    await store.flushBeforeReload()
+    expect(store.hasUnpersisted).toBe(false)
+    expect(store.getSnapshot().status).toBe('saved')
+    expect(first(store.getSnapshot().snapshot!.space).title).toBe('刷新前保存')
+  })
   it('本地保存失败保留内存与队列，不能显示已保存，重试后恢复', async () => {
     const store = new AppStore()
     await store.init()

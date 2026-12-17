@@ -232,6 +232,23 @@ test('帮助文档说明大图上限、文件限制、历史裁剪与旧版本�
   await expect(nav.getByRole('button', { name: /^常见问题与限制/ })).toBeVisible()
 })
 
+test('帮助文档说明如何更新到新版本', async ({ page }) => {
+  await page.goto('/')
+  await page.getByRole('button', { name: '使用指南', exact: true }).click()
+  const help = page.getByRole('dialog'),
+    nav = help.getByRole('navigation', { name: '帮助栏目' })
+  await nav.getByRole('button', { name: /^常见问题与限制/ }).click()
+  await expect(help.getByRole('heading', { name: '如何更新到新版本', exact: true })).toBeVisible()
+  await expect(help.getByRole('complementary', { name: '先部署再刷新' })).toContainText(
+    '需要先拉取并部署新版本',
+  )
+  await expect(
+    help.getByText(/Mindme 只负责提示和刷新页面，不会自动升级服务器或本地文件/),
+  ).toBeVisible()
+  await help.getByRole('searchbox', { name: '搜索帮助文章' }).fill('Agent 部署')
+  await expect(help.getByRole('heading', { name: '如何更新到新版本', exact: true })).toBeVisible()
+})
+
 test('帮助文档说明脑图分组和 Home 全屏', async ({ page }) => {
   await page.goto('/')
   await page.getByRole('button', { name: '使用指南', exact: true }).click()

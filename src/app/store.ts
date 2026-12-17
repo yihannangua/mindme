@@ -437,6 +437,16 @@ export class AppStore {
   flushHistory(leave = false) {
     return this.transform((space) => maintenance(space, context(), leave), undefined, false)
   }
+  flushBeforeReload() {
+    return this.serial(async () => {
+      const snapshot = this.view.snapshot
+      assert(snapshot, '本地数据尚未就绪')
+      if (this.unpersisted) {
+        assert(this.database, '本地数据库尚未就绪')
+        await this.persist(clone(snapshot))
+      }
+    }).then(() => this.flushHistory(true))
+  }
   retrySave() {
     return this.serial(async () => {
       assert(this.view.snapshot, '没有可重试的本地快照，请刷新后重试打开数据库')

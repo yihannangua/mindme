@@ -86,6 +86,7 @@ test('HTTP 鉴权、CSRF、越权、路由边界与退出后会话失效', async
   expect(staticPage.headers()['content-type']).toContain('text/html')
   expect(staticPage.headers()['x-content-type-options']).toBe('nosniff')
   expect(staticPage.headers()['content-security-policy']).toContain("frame-ancestors 'none'")
+  expect(staticPage.headers()['content-security-policy']).toContain('https://api.github.com')
   expect(staticPage.headers()['cross-origin-opener-policy']).toBe('same-origin-allow-popups')
   const cachedWorker = await anonymous.request.get(`${base}/sw.js`)
   expect(cachedWorker.headers()['cache-control']).toBe('no-cache')

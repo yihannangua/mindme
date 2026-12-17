@@ -152,6 +152,19 @@ button.primary:hover {
   color: #b4863d;
   background: #fcf6e9;
 }
+.update-notice {
+  color: #2e5f87;
+  background: #edf6fc;
+  border: 1px solid #d5e7f5;
+  font-size: 11px;
+  padding: 6px 9px;
+}
+.update-notice:hover {
+  background: #e0eef8;
+}
+.update-notice svg {
+  flex: 0 0 auto;
+}
 .avatar {
   width: 29px;
   height: 29px;
@@ -1563,6 +1576,119 @@ button.primary:hover {
   justify-content: flex-end;
   gap: 8px;
   margin-top: 23px;
+}
+.dialog.update-dialog {
+  width: min(700px, 94vw);
+  overflow-y: auto;
+}
+.update-summary {
+  margin-bottom: 12px;
+}
+.update-summary p {
+  margin: 0 0 6px;
+}
+.update-summary p > span {
+  color: var(--sub);
+  margin: 0 4px;
+}
+.update-link {
+  color: #3375a5;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+}
+.update-link:hover {
+  text-decoration: underline;
+}
+.update-intro {
+  margin: 14px 0 12px;
+}
+.update-ready {
+  margin: 16px 0;
+  padding: 14px;
+  border: 1px solid #cfe6d8;
+  background: #f0f8f4;
+  border-radius: 8px;
+}
+.update-ready p {
+  margin: 5px 0 0;
+  color: #4a6f5b;
+}
+.update-tabs {
+  margin-bottom: 14px;
+}
+.update-tabs button {
+  justify-content: center;
+}
+.update-guide {
+  min-height: 210px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 14px 16px;
+  background: #fbfcfd;
+}
+.update-guide h3 {
+  font-size: 13px;
+  margin: 0 0 9px;
+}
+.update-guide ol {
+  margin: 0 0 12px;
+  padding-left: 20px;
+  line-height: 1.85;
+}
+.update-guide li + li {
+  margin-top: 4px;
+}
+.update-guide code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: #eef2f5;
+  font-size: 11px;
+}
+.update-agent-prompt {
+  width: 100%;
+  height: 190px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  line-height: 1.6;
+  background: #f7f9fa;
+}
+.update-copy-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 9px;
+}
+.update-copy-row span {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.update-note {
+  margin: 14px 0 0;
+  color: var(--sub);
+  font-size: 11px;
+}
+.update-actions {
+  margin-top: 16px;
+}
+@media (max-width: 1100px) {
+  .update-notice span {
+    display: none;
+  }
+}
+@media (max-width: 800px) {
+  .update-dialog {
+    width: 96vw;
+  }
+  .update-tabs button {
+    padding: 7px 4px;
+  }
+  .update-guide {
+    padding: 12px;
+  }
 }
 .segmented {
   display: flex;

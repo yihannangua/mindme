@@ -401,7 +401,7 @@ export const helpArticles: HelpArticle[] = [
     title: '常见问题与限制',
     summary: '排查数据差异、导入失败，了解历史与回收站边界。',
     keywords:
-      '限制 上限 大图 节点 XMind 64 MiB 旧版本 刷新 站点数据 浏览器 Passkey 数据不同 历史 版本 回收站 连线 概括 Agent 凭据',
+      '限制 上限 大图 节点 XMind 64 MiB 旧版本 刷新 更新 升级 新版本 GitHub 部署 站点数据 浏览器 Passkey 数据不同 历史 版本 回收站 连线 概括 Agent 凭据',
     related: ['sync', 'account', 'agent', 'connectors-summary', 'import-backup'],
     sections: [
       {
@@ -428,6 +428,18 @@ export const helpArticles: HelpArticle[] = [
           '左侧显示「Agent 连接（未启用）」时，说明服务器显式设置了 AGENT_READONLY=false，或服务端仍是旧版本；按对话框提示修改私有配置并重新创建应用容器，仅重启不会重新读取 env_file。',
           '凭据只显示一次，丢失或泄露时请撤销旧连接并重新创建；读取没有响应时检查连接是否过期、是否正在「待确认读取」中等待批准，以及服务端是否可达。',
         ],
+      },
+      {
+        title: '如何更新到新版本',
+        paragraphs: [
+          '页面在 GitHub Releases 检测到新版本时，会在顶部显示“发现新版本”。点击后查看当前版本、目标版本和 GitHub Release 链接，并按“服务器部署”“本地部署”或“交给 Agent”中的说明操作。',
+          'Mindme 只负责提示和刷新页面，不会自动升级服务器或本地文件。完成部署后，再点击“我已部署，刷新页面”；如果当前服务端已经部署新版本，页面会提示直接刷新。刷新不会清除浏览器里的本地数据。',
+        ],
+        notice: {
+          title: '先部署再刷新',
+          text: '本地或服务器需要先拉取并部署新版本；如果其他设备仍是旧版本，接近大图上限时请让所有设备刷新或升级后再同步。',
+          caution: true,
+        },
       },
       {
         title: '导入失败或达到上限',
