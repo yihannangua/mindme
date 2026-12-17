@@ -328,7 +328,8 @@ export default function App() {
     appStore.setActive(activeId)
   }, [activeId])
   useEffect(() => {
-    if (map) setSelection((old) => retainSelection(old, new Set(Object.keys(map.nodes))))
+    if (map)
+      setSelection((old) => retainSelection(old, { has: (id) => Object.hasOwn(map.nodes, id) }))
   }, [map])
   useLayoutEffect(() => {
     if (!space || (!map && tabs.length)) return

@@ -3,6 +3,7 @@ import {
   clone,
   emptySpace,
   equal,
+  LIMITS,
   MARKERS,
   own,
   safeId,
@@ -10,6 +11,7 @@ import {
   type Operation,
   type Space,
   type Stamp,
+  trimHistorySnapshots,
 } from '../domain/types'
 
 export type ResultStatus = 'accepted' | 'stale' | 'conflict' | 'rejected'
@@ -74,7 +76,7 @@ export function validateOperation(op: Operation): boolean {
     op.baseRevision >= 0 &&
     Array.isArray(op.changes) &&
     op.changes.length > 0 &&
-    op.changes.length <= 30000 &&
+    op.changes.length <= LIMITS.deltaChanges &&
     op.changes.every(
       (c) =>
         c &&
@@ -194,10 +196,10 @@ export function mergeOperation(
             version.reason === 'restore' ||
             !equal(version.content, all[index - 1].content),
         )
-        .slice(-10)
+      const normalizedHistory = trimHistorySnapshots(normalized, Object.keys(map.nodes).length)
       const oldIds = new Set(map.history.map((version) => version.id))
       const seenContents = map.history.map((version) => version.content)
-      for (const version of normalized)
+      for (const version of normalizedHistory)
         if (
           !oldIds.has(version.id) &&
           !seenContents.some((content) => equal(content, version.content))

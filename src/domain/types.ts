@@ -1,10 +1,17 @@
 export const SCHEMA_VERSION = 1 as const
 export const LIMITS = {
-  nodes: 5000,
+  nodes: 50000,
   depth: 128,
   text: 20000,
   maps: 200,
-  fileBytes: 20 * 1024 * 1024,
+  // 大图需要更大的导入、备份、同步批次与请求体空间；历史快照按节点预算裁剪。
+  fileBytes: 64 * 1024 * 1024,
+  xmlBytes: 64 * 1024 * 1024,
+  requestBytes: 64 * 1024 * 1024,
+  deltaChanges: 200000,
+  deltaBytes: 32 * 1024 * 1024,
+  historyNodes: 100000,
+  historyVersions: 10,
 } as const
 export const MARKERS = {
   priority: ['①', '②', '③', '④', '1', '2', '3', '4', '5', '6', '7', '8', '9'],
@@ -182,7 +189,18 @@ export interface Context {
 }
 export const emptySpace = (): Space => ({ schemaVersion: 1, maps: {}, tabs: {} })
 export const clone = <T>(value: T): T => structuredClone(value)
-export const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+export const equal = (a: unknown, b: unknown) =>
+  Object.is(a, b) || JSON.stringify(a) === JSON.stringify(b)
+export function trimHistorySnapshots(history: HistorySnapshot[], nodeCount: number) {
+  const limited = history.slice(-LIMITS.historyVersions)
+  const budget = Math.max(LIMITS.historyNodes, nodeCount * 2)
+  let total = limited.reduce((sum, version) => sum + Object.keys(version.content.nodes).length, 0)
+  while (limited.length > 1 && total > budget) {
+    const removed = limited.shift()!
+    total -= Object.keys(removed.content.nodes).length
+  }
+  return limited
+}
 export class DomainError extends Error {
   constructor(message: string) {
     super(message)

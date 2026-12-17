@@ -15,16 +15,20 @@ export interface LayoutNode {
   lines: string[]
   side: -1 | 0 | 1
   color: string
+  hasChildren: boolean
 }
 export interface TreeLayout {
   nodes: LayoutNode[]
   byId: Map<string, LayoutNode>
   width: number
   height: number
+  hasSummaryNodes: boolean
 }
 export type TextMeasure = (text: string, node: MindNode) => number
+export type LayoutMetricCache = Map<string, { key: string; metric: ReturnType<typeof measureNode> }>
 interface LayoutOptions {
   measureText?: TextMeasure
+  metricCache?: LayoutMetricCache
   draft?: { id: string; text: string; height?: number }
   style?: CanvasStyle
 }
@@ -84,26 +88,52 @@ export function measureNode(
   }
 }
 export function layoutTree(map: MapContent, options: LayoutOptions = {}): TreeLayout {
-  const index = new Map<string, MindNode[]>()
-  for (const node of Object.values(map.nodes))
+  const index = new Map<string, MindNode[]>(),
+    summaryRoots: MindNode[] = []
+  let hasSummaryNodes = false
+  for (const node of Object.values(map.nodes)) {
+    if (node.summaryOf) hasSummaryNodes = true
     if (node.parentId) {
       if (!index.has(node.parentId)) index.set(node.parentId, [])
       index.get(node.parentId)!.push(node)
+    } else if (node.summaryOf && node.id !== map.rootId) summaryRoots.push(node)
+  }
+  for (const nodes of index.values()) {
+    let sorted = true
+    for (let i = 1; i < nodes.length; i++) {
+      const previous = nodes[i - 1],
+        current = nodes[i]
+      if (
+        previous.order > current.order ||
+        (previous.order === current.order && previous.id.localeCompare(current.id) > 0)
+      ) {
+        sorted = false
+        break
+      }
     }
-  for (const nodes of index.values())
-    nodes.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id))
+    if (!sorted) nodes.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id))
+  }
   const metrics = new Map<string, ReturnType<typeof measureNode>>(),
     heights = new Map<string, number>()
   const size = (id: string): number => {
     const node = map.nodes[id],
       draft = options.draft?.id === id ? options.draft : undefined,
-      metric = measureNode(
-        draft ? { ...node, text: draft.text } : node,
-        options.measureText,
-        options.style,
-      )
+      key = `${node.text.length}:${node.text}\u0000${node.parentId === null ? 1 : 0}\u0000${node.summaryOf ? 1 : 0}\u0000${node.fontFamily ?? ''}\u0000${node.fontSize ?? ''}\u0000${Object.keys(node.markers).length}\u0000${options.style ?? 'classic'}\u0000${draft ? `${draft.text.length}:${draft.text}\u0000${draft.height ?? ''}` : ''}`
+    const cached = options.metricCache?.get(id)
+    let metric =
+      cached?.key === key
+        ? cached.metric
+        : measureNode(
+            draft ? { ...node, text: draft.text } : node,
+            options.measureText,
+            options.style,
+          )
+    if (!cached || cached.key !== key) options.metricCache?.set(id, { key, metric })
     if (draft?.height)
-      metric.height = Math.max(metric.height, draft.height + (options.style === 'compact' ? 6 : 20))
+      metric = {
+        ...metric,
+        height: Math.max(metric.height, draft.height + (options.style === 'compact' ? 6 : 20)),
+      }
     metrics.set(id, metric)
     const children = node.collapsed ? [] : (index.get(id) ?? [])
     const h = Math.max(
@@ -116,10 +146,26 @@ export function layoutTree(map: MapContent, options: LayoutOptions = {}): TreeLa
   size(map.rootId)
   const nodes: LayoutNode[] = [],
     byId = new Map<string, LayoutNode>()
+  let minX = Infinity,
+    maxX = -Infinity,
+    minY = Infinity,
+    maxY = -Infinity
   const put = (node: MindNode, x: number, y: number, side: -1 | 0 | 1, color: string) => {
-    const item = { node, x, y, ...metrics.get(node.id)!, side, color }
+    const item = {
+      node,
+      x,
+      y,
+      ...metrics.get(node.id)!,
+      side,
+      color,
+      hasChildren: (index.get(node.id)?.length ?? 0) > 0,
+    }
     nodes.push(item)
     byId.set(node.id, item)
+    minX = Math.min(minX, x - item.width / 2)
+    maxX = Math.max(maxX, x + item.width / 2)
+    minY = Math.min(minY, y - item.height / 2)
+    maxY = Math.max(maxY, y + item.height / 2)
     return item
   }
   const rootNode = map.nodes[map.rootId]
@@ -151,11 +197,7 @@ export function layoutTree(map: MapContent, options: LayoutOptions = {}): TreeLa
     }
   }
   // 概括节点是独立根节点；锚点可见后才放到外侧，其子节点继续按普通树布局。
-  const pending = new Map(
-    Object.values(map.nodes)
-      .filter((node) => node.parentId === null && node.summaryOf && node.id !== map.rootId)
-      .map((node) => [node.id, node]),
-  )
+  const pending = new Map(summaryRoots.map((node) => [node.id, node]))
   while (pending.size) {
     let placedAny = false
     for (const [id, node] of [...pending]) {
@@ -190,12 +232,9 @@ export function layoutTree(map: MapContent, options: LayoutOptions = {}): TreeLa
   return {
     nodes,
     byId,
-    width:
-      Math.max(...nodes.map((n) => n.x + n.width / 2)) -
-      Math.min(...nodes.map((n) => n.x - n.width / 2)),
-    height:
-      Math.max(...nodes.map((n) => n.y + n.height / 2)) -
-      Math.min(...nodes.map((n) => n.y - n.height / 2)),
+    width: nodes.length ? maxX - minX : 0,
+    height: nodes.length ? maxY - minY : 0,
+    hasSummaryNodes,
   }
 }
 export function edgePath(parent: LayoutNode, child: LayoutNode, style: CanvasStyle = 'classic') {

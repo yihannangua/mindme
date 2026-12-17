@@ -1,3 +1,4 @@
+import { LIMITS } from '../domain/types'
 import type { NodeSelection } from '../editor/selection'
 import type { CanvasView } from './editor-state'
 
@@ -123,7 +124,7 @@ export function loadWorkspace(): WorkspaceState | null {
         mapId: pane.mapId,
         scopeNodeId: typeof pane.scopeNodeId === 'string' ? pane.scopeNodeId : null,
         selection: {
-          ids: [...new Set(pane.selection.ids)].slice(0, 5000),
+          ids: [...new Set(pane.selection.ids)].slice(0, LIMITS.nodes),
           activeId: pane.selection.activeId,
           anchorId: pane.selection.anchorId,
         },

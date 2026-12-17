@@ -105,36 +105,22 @@ try {
   await mark(splitActions, 1, 'right')
   await save('split-canvas.png', { x: 200, y: 156, width: 992, height: 600 })
   await clearMarks()
-  await pane.getByRole('button', { name: /当前分区：/ }).click()
-  await expect(pane.getByRole('menu', { name: '分区操作' })).toBeVisible()
-  await mark(pane.getByRole('menu', { name: '分区操作' }), 2, 'right')
   const paneBox = await pane.boundingBox()
-  await save('choose-subtree.png', {
-    x: paneBox.x,
-    y: paneBox.y,
-    width: paneBox.width,
-    height: 540,
-  })
-  await clearMarks()
-  const scope = pane.getByLabel('选择分区节点范围')
-  await scope.selectOption({ label: '想要探索的事' })
+  if (!paneBox) throw new Error('拆分后的分区不可见')
+  await pane.getByRole('button', { name: '节点 想要探索的事', exact: true }).click()
+  await page.getByRole('button', { name: '下钻', exact: true }).click()
   await expect(
     pane.getByRole('button', { name: '返回到我的第一个脑图', exact: true }),
   ).toBeVisible()
   await expect(pane.getByRole('button', { name: '节点 阅读一本书', exact: true })).toBeVisible()
   await pane.getByRole('button', { name: '适应画布', exact: true }).click()
-  await mark(pane.locator('.workspace-pane-breadcrumbs'), 3, 'below-left')
+  await mark(pane.locator('.workspace-pane-breadcrumbs'), 2, 'below-left')
   await save('return-to-map.png', { x: paneBox.x, y: paneBox.y, width: paneBox.width, height: 540 })
-  console.log('帮助配图已生成：界面导览、拆分画布、选择子树、返回整图；均为本地演示会话。')
+  console.log('帮助配图已生成：界面导览、拆分画布、返回整图；均为本地演示会话。')
   await context.close()
 } finally {
   await browser.close()
 }
-for (const name of [
-  'interface-overview.png',
-  'split-canvas.png',
-  'choose-subtree.png',
-  'return-to-map.png',
-])
+for (const name of ['interface-overview.png', 'split-canvas.png', 'return-to-map.png'])
   await copyFile(join(output, name), join(assetDirectory, name))
 console.log('帮助配图已复制到 src/assets/help/。')

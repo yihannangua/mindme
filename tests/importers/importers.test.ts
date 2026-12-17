@@ -10,7 +10,7 @@ import {
   parseBackup,
 } from '../../src/importers/backup'
 import { children, makeNode } from '../../src/domain/model'
-import { clone } from '../../src/domain/types'
+import { clone, LIMITS } from '../../src/domain/types'
 import { ctx, first, seed } from '../helpers'
 const xml = `<xmap-content xmlns="urn:xmind:xmap:xmlns:content:2.0"><sheet><topic id="a"><title>第一张</title><children><topics type="attached"><topic id="b"><title>子主题</title><markers><marker-ref marker-id="task-half"/><marker-ref marker-id="flag-blue"/><marker-ref marker-id="unknown"/></markers></topic></topics></children></topic></sheet><sheet><topic id="c"><title>第二张</title></topic></sheet></xmap-content>`
 describe('导入与备份原子边界', () => {
@@ -27,8 +27,14 @@ describe('导入与备份原子边界', () => {
     const source = seed(),
       before = clone(source)
     expect(importDrafts(source, parseOutline(' \n\t'), ctx())).toEqual(before)
-    expect(() => parseOutline(Array(5002).fill('- 节点').join('\n'))).toThrow('5000')
-    expect(() => parseOutline(' '.repeat(260) + '- 深层')).toThrow('128')
+    expect(() =>
+      parseOutline(
+        Array(LIMITS.nodes + 2)
+          .fill('- 节点')
+          .join('\n'),
+      ),
+    ).toThrow(String(LIMITS.nodes))
+    expect(() => parseOutline(' '.repeat(260) + '- 深层')).toThrow(String(LIMITS.depth))
     expect(source).toEqual(before)
   })
   it('XMind 多图、CRC、标记与未知项提示', () => {

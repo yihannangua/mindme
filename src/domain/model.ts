@@ -66,7 +66,10 @@ export function validateMap(map: MapContent) {
   )
   assert(map.nodes && typeof map.nodes === 'object' && !Array.isArray(map.nodes), '节点数据不合法')
   const nodes = Object.values(map.nodes)
-  assert(nodes.length > 0 && nodes.length <= LIMITS.nodes, '每张脑图须包含 1–5000 个节点')
+  assert(
+    nodes.length > 0 && nodes.length <= LIMITS.nodes,
+    `每张脑图须包含 1–${LIMITS.nodes} 个节点`,
+  )
   assert(own(map.nodes, map.rootId) && map.nodes[map.rootId].parentId === null, '缺少唯一中心节点')
   assert(map.nodes[map.rootId].text === map.title, '中心主题与脑图名称必须一致')
   assert(
@@ -151,7 +154,7 @@ export function validateMap(map: MapContent) {
     seen = new Set<string>()
   while (stack.length) {
     const [id, depth] = stack.pop()!
-    assert(!seen.has(id) && depth <= LIMITS.depth, '存在循环引用或超过 128 层')
+    assert(!seen.has(id) && depth <= LIMITS.depth, `存在循环引用或超过 ${LIMITS.depth} 层`)
     seen.add(id)
     for (const child of index.get(id) ?? []) stack.push([child, depth + 1])
   }
@@ -199,7 +202,7 @@ export function validateMap(map: MapContent) {
     }
   }
 }
-export function validateSpace(space: Space) {
+export function validateSpace(space: Space, options: { history?: boolean } = {}) {
   assert(
     space &&
       space.schemaVersion === 1 &&
@@ -211,7 +214,7 @@ export function validateSpace(space: Space) {
       !Array.isArray(space.tabs),
     '空间格式或版本不支持',
   )
-  assert(Object.keys(space.maps).length <= LIMITS.maps, '空间最多支持 200 张脑图')
+  assert(Object.keys(space.maps).length <= LIMITS.maps, `空间最多支持 ${LIMITS.maps} 张脑图`)
   const names = new Set<string>()
   for (const [id, map] of Object.entries(space.maps)) {
     assert(
@@ -223,18 +226,23 @@ export function validateSpace(space: Space) {
       '脑图元数据不合法',
     )
     validateMap(map)
-    assert(Array.isArray(map.history) && map.history.length <= 10, '历史版本格式不合法')
-    for (const version of map.history) {
+    if (options.history !== false) {
       assert(
-        version &&
-          version.schemaVersion === 1 &&
-          safeId(version.id) &&
-          Number.isFinite(version.at) &&
-          version.content?.id === id &&
-          ['window', 'leave', 'restore', 'agent'].includes(version.reason),
-        '历史版本数据不合法',
+        Array.isArray(map.history) && map.history.length <= LIMITS.historyVersions,
+        '历史版本格式不合法',
       )
-      validateMap(version.content)
+      for (const version of map.history) {
+        assert(
+          version &&
+            version.schemaVersion === 1 &&
+            safeId(version.id) &&
+            Number.isFinite(version.at) &&
+            version.content?.id === id &&
+            ['window', 'leave', 'restore', 'agent'].includes(version.reason),
+          '历史版本数据不合法',
+        )
+        validateMap(version.content)
+      }
     }
     assert(
       map.historyDirtySince === null || Number.isFinite(map.historyDirtySince),

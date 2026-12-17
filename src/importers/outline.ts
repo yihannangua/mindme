@@ -38,7 +38,7 @@ export function parseOutline(text: string): ImportResult {
     if (!label) continue
     assert(
       depth <= LIMITS.depth && nodes.length < LIMITS.nodes,
-      '导入最多支持 5000 个节点和 128 层',
+      `导入最多支持 ${LIMITS.nodes} 个节点和 ${LIMITS.depth} 层`,
     )
     while (stack.length && stack.at(-1)!.depth >= depth) stack.pop()
     const node = {

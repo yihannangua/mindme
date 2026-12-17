@@ -20,7 +20,10 @@ export function restoreSelection(saved: {
   return { ids, activeId, anchorId }
 }
 
-export function retainSelection(selection: NodeSelection, available: Set<string>): NodeSelection {
+export function retainSelection(
+  selection: NodeSelection,
+  available: { has(id: string): boolean },
+): NodeSelection {
   const ids = selection.ids.filter((id) => available.has(id))
   if (ids.length === selection.ids.length) return selection
   return restoreSelection({

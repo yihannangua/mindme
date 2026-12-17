@@ -18,6 +18,7 @@ import {
   type MapContent,
   type NodeFont,
   type Space,
+  trimHistorySnapshots,
 } from './types'
 
 export type Command =
@@ -369,7 +370,7 @@ export function execute(
   pruneAnnotations(map)
   map.updatedAt = ctx.now
   map.historyDirtySince ??= ctx.now
-  validateSpace(next)
+  validateSpace(next, { history: false })
   return { space: next, selectedId }
 }
 export function saveVersion(
@@ -390,7 +391,7 @@ export function saveVersion(
     reason,
     content: clone(content),
   })
-  map.history = map.history.slice(-10)
+  map.history = trimHistorySnapshots(map.history, Object.keys(map.nodes).length)
   map.historyDirtySince = null
 }
 export function maintenance(space: Space, ctx: Context, leave = false): Space {

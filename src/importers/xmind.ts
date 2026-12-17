@@ -1,8 +1,14 @@
 import { DOMParser } from '@xmldom/xmldom'
 import { unzipSync } from 'fflate'
-import { assert, type Markers } from '../domain/types'
+import { assert, LIMITS, type Markers } from '../domain/types'
 import type { DraftNode, ImportResult } from './outline'
-const limits = { fileBytes: 20 * 1024 * 1024, xmlBytes: 16 * 1024 * 1024, nodes: 5000, depth: 128 }
+const limits = {
+  fileBytes: LIMITS.fileBytes,
+  xmlBytes: LIMITS.xmlBytes,
+  nodes: LIMITS.nodes,
+  depth: LIMITS.depth,
+}
+const fileMiB = LIMITS.fileBytes / (1024 * 1024)
 function fail(message: string): never {
   throw new Error(message)
 }
@@ -134,7 +140,10 @@ export function markerFromXmind(id: string, ignored: Set<string>): [keyof Marker
   return null
 }
 export function parseXmindContent(xml: string): ImportResult {
-  assert(xml.trim() && xml.length <= limits.xmlBytes, 'XMind 内容为空或超过 16 MiB')
+  assert(
+    xml.trim() && xml.length <= limits.xmlBytes,
+    `XMind 内容为空或超过 ${LIMITS.xmlBytes / (1024 * 1024)} MiB`,
+  )
   assert(!/<!\s*(?:DOCTYPE|ENTITY)\b/i.test(xml), '不支持 XML 文档类型或实体声明')
   let invalid = false
   let doc: ReturnType<DOMParser['parseFromString']>
@@ -166,7 +175,10 @@ export function parseXmindContent(xml: string): ImportResult {
       seen = new Set<string>()
     assert(roots.length === 1, '脑图缺少唯一的中心主题')
     function visit(topic: NonNullable<XmlElement>, parentId: string | null, depth: number) {
-      assert(depth <= limits.depth && ++count <= limits.nodes, '导入最多支持 5000 个节点和 128 层')
+      assert(
+        depth <= limits.depth && ++count <= limits.nodes,
+        `导入最多支持 ${limits.nodes} 个节点和 ${limits.depth} 层`,
+      )
       const sourceId = topic.getAttribute('id')
       assert(!sourceId || !seen.has(sourceId), '文件包含重复的节点标识')
       if (sourceId) seen.add(sourceId)
@@ -207,7 +219,7 @@ export async function parseXmindFile(file: {
 }): Promise<ImportResult> {
   assert(
     /\.xmind$/i.test(file.name) && file.size > 0 && file.size <= limits.fileBytes,
-    '请选择非空且不超过 20 MiB 的 .xmind 文件',
+    `请选择非空且不超过 ${fileMiB} MiB 的 .xmind 文件`,
   )
   let buffer: ArrayBuffer
   try {
@@ -216,6 +228,6 @@ export async function parseXmindFile(file: {
     throw new Error('无法读取文件，请重新选择')
   }
   const bytes = new Uint8Array(buffer)
-  assert(bytes.length <= limits.fileBytes, '文件超过 20 MiB')
+  assert(bytes.length <= limits.fileBytes, `文件超过 ${fileMiB} MiB`)
   return parseXmindContent(extractContent(bytes))
 }
