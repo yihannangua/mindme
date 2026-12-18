@@ -1787,6 +1787,72 @@ button.primary:hover {
   flex: 1;
   color: #83939e;
 }
+.update-settings {
+  margin-top: 18px;
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+.update-settings h3 {
+  margin: 0 0 4px;
+  font-size: 13px;
+}
+.update-version-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 0 12px;
+  border-bottom: 1px solid #edf0f2;
+  font-size: 12px;
+}
+.update-version-row span {
+  color: #83939e;
+}
+.update-version-row b {
+  color: #2d3940;
+  font-weight: 600;
+}
+.update-version-row button {
+  margin-left: auto;
+  font-size: 11px;
+  border-color: var(--line);
+}
+.update-latest-row {
+  padding: 12px 0;
+}
+.update-latest-row b {
+  min-width: 0;
+}
+.update-check-message {
+  margin: 8px 0 0;
+  color: #a45a4a;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.update-switch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.update-switch input {
+  margin: 0;
+  accent-color: var(--green);
+}
+.update-switch input:disabled {
+  cursor: not-allowed;
+}
+.update-switch:has(input:disabled) {
+  color: #9aa7ae;
+  cursor: default;
+}
+.update-hint {
+  margin: 6px 0 0;
+  line-height: 1.55;
+}
 .empty-record {
   padding: 45px 15px;
   text-align: center;

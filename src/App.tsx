@@ -90,7 +90,7 @@ import { AgentConnections } from './workspace/AgentConnections'
 import { shortcutGroups, shortcutKey, shortcutPlatform } from './workspace/Shortcuts'
 import { startAuthentication, startRegistration } from '@simplewebauthn/browser'
 import { APP_VERSION } from './version'
-import { hasAvailableUpdate, updateMonitor } from './app/update'
+import { hasAvailableUpdate, updateMonitor, type UpdateCheckStatus } from './app/update'
 import { UpdateGuide } from './workspace/UpdateGuide'
 
 const date = (at: number) =>
@@ -161,6 +161,22 @@ export default function App() {
     })
   }, [])
   const [linkSource, setLinkSource] = useState<string | null>(null)
+  const [manualUpdateCheck, setManualUpdateCheck] = useState<{
+    status: 'idle' | 'checking' | UpdateCheckStatus
+    message: string
+  }>({ status: 'idle', message: '' })
+  const updateChecking = updateState.checking || manualUpdateCheck.status === 'checking'
+  const latestVersionLabel = !updateState.featureEnabled
+    ? '版本检测已关闭'
+    : updateChecking
+      ? '检测中…'
+      : updateState.latest
+        ? `${availableUpdate ? '发现新版本' : '已是最新版本'} v${updateState.latest.version}`
+        : manualUpdateCheck.status === 'offline'
+          ? '当前离线，无法检测'
+          : manualUpdateCheck.status === 'error' || updateState.error
+            ? '检测失败'
+            : '尚未检测'
   const [dialog, setDialog] = useState(''),
     [toast, setToast] = useState(''),
     [editRequest, setEditRequest] = useState(0),
@@ -565,7 +581,20 @@ export default function App() {
     if (kind === 'new') setName('')
     if (kind === 'rename') setName(map?.title ?? '')
     if (kind === 'new-group') setName('')
+    if (kind === 'login') setManualUpdateCheck({ status: 'idle', message: '' })
     setDialog(kind)
+  }
+  const checkForUpdates = async () => {
+    setManualUpdateCheck({ status: 'checking', message: '' })
+    try {
+      const result = await updateMonitor.check(true)
+      setManualUpdateCheck({ status: result.status, message: result.error ?? '' })
+    } catch (error) {
+      setManualUpdateCheck({
+        status: 'error',
+        message: error instanceof Error ? error.message : '检测失败，请稍后重试',
+      })
+    }
   }
   const openGroupRename = (id: string) => {
     const group = mapGroups.groups.find((item) => item.id === id)
@@ -2055,6 +2084,48 @@ export default function App() {
               </button>
             )}
           </div>
+          <section className="update-settings" aria-labelledby="update-settings-title">
+            <h3 id="update-settings-title">版本更新</h3>
+            <div className="update-version-row">
+              <span>
+                当前版本 <b>v{APP_VERSION}</b>
+              </span>
+              <button
+                type="button"
+                onClick={() => void checkForUpdates()}
+                disabled={!updateState.featureEnabled || updateChecking}
+              >
+                {updateChecking ? '检测中…' : '检测新版本'}
+              </button>
+            </div>
+            <div className="record update-latest-row">
+              <span>最新版本</span>
+              <b>{latestVersionLabel}</b>
+              {availableUpdate && (
+                <button type="button" onClick={() => setDialog('update')}>
+                  查看更新方式
+                </button>
+              )}
+            </div>
+            {manualUpdateCheck.status === 'error' && manualUpdateCheck.message && (
+              <p className="update-check-message" role="alert">
+                {manualUpdateCheck.message}
+              </p>
+            )}
+            <label className="update-switch">
+              <input
+                type="checkbox"
+                role="switch"
+                checked={updateState.autoCheck}
+                disabled={!updateState.featureEnabled}
+                onChange={(event) => updateMonitor.setAutoCheck(event.target.checked)}
+              />
+              <span>自动检测新版本</span>
+            </label>
+            <p className="muted small update-hint">
+              仅保存在当前浏览器；关闭后仍可手动检测。检测需要访问 GitHub API。
+            </p>
+          </section>
           {session?.authMode === 'passkey' && session.configured && !session.authenticated && (
             <div className="auth-actions">
               {session.passkeyReady && (

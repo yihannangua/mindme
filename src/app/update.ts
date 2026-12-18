@@ -2,6 +2,7 @@ import { APP_VERSION } from '../version'
 
 export const DEFAULT_UPDATE_REPOSITORY = 'yihannangua/mindme'
 export const UPDATE_CACHE_KEY = 'mindme.update.v1'
+export const UPDATE_SETTINGS_KEY = 'mindme.update.settings.v1'
 export const UPDATE_CACHE_TTL_MS = 6 * 60 * 60 * 1000
 export const UPDATE_MIN_INTERVAL_MS = 10 * 60 * 1000
 export const UPDATE_FAILURE_BACKOFF_MS = 60 * 60 * 1000
@@ -17,11 +18,21 @@ export interface ReleaseInfo {
   publishedAt?: string
 }
 
+export type UpdateCheckStatus = 'updated' | 'current' | 'error' | 'disabled' | 'offline'
+
+export interface UpdateCheckResult {
+  status: UpdateCheckStatus
+  release?: ReleaseInfo | null
+  error?: string
+}
+
 export interface UpdateSnapshot {
   latest: ReleaseInfo | null
   checking: boolean
   lastChecked: number | null
   error: string | null
+  featureEnabled: boolean
+  autoCheck: boolean
 }
 
 interface CachedRelease {
@@ -36,7 +47,10 @@ export interface UpdateMonitorOptions {
   fetchImpl?: typeof fetch
   storage?: Pick<Storage, 'getItem' | 'setItem'> | null
   now?: () => number
+  /** 兼容旧测试参数；等同 featureEnabled。 */
   enabled?: boolean
+  featureEnabled?: boolean
+  autoCheck?: boolean
   timeoutMs?: number
   cacheTtlMs?: number
   minIntervalMs?: number
@@ -73,6 +87,42 @@ export function autoUpdateCheckEnabled(): boolean {
   if (env.VITE_UPDATE_CHECK === 'false') return false
   if (env.VITE_UPDATE_CHECK === 'true') return true
   return env.PROD === true
+}
+
+export function updateFeatureEnabled(): boolean {
+  return configuredEnv().VITE_UPDATE_CHECK !== 'false'
+}
+
+export function readAutoCheckPreference(storage: Pick<Storage, 'getItem'> | null): boolean | null {
+  if (!storage) return null
+  try {
+    const raw = storage.getItem(UPDATE_SETTINGS_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as { version?: unknown; autoCheck?: unknown } | null
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      Array.isArray(parsed) ||
+      parsed.version !== 1 ||
+      typeof parsed.autoCheck !== 'boolean'
+    )
+      return null
+    return parsed.autoCheck
+  } catch {
+    return null
+  }
+}
+
+export function writeAutoCheckPreference(
+  storage: Pick<Storage, 'getItem' | 'setItem'> | null,
+  autoCheck: boolean,
+) {
+  if (!storage) return
+  try {
+    storage.setItem(UPDATE_SETTINGS_KEY, JSON.stringify({ version: 1, autoCheck }))
+  } catch {
+    // 浏览器存储不可用时仅保留本次页面状态，不影响手动检测。
+  }
 }
 
 export function parseVersion(
@@ -245,17 +295,26 @@ export class UpdateMonitor {
   private readonly fetchImpl: typeof fetch
   private readonly storage: Pick<Storage, 'getItem' | 'setItem'> | null
   private readonly now: () => number
-  private readonly enabled: boolean
+  private readonly featureEnabled: boolean
+  private autoCheck: boolean
   private readonly timeoutMs: number
   private readonly cacheTtlMs: number
   private readonly minIntervalMs: number
   private readonly failureBackoffMs: number
   private readonly pollIntervalMs: number
   private readonly listeners = new Set<() => void>()
-  private state: UpdateSnapshot = { latest: null, checking: false, lastChecked: null, error: null }
+  private state: UpdateSnapshot = {
+    latest: null,
+    checking: false,
+    lastChecked: null,
+    error: null,
+    featureEnabled: true,
+    autoCheck: false,
+  }
   private started = false
   private timer: ReturnType<typeof setInterval> | null = null
-  private inFlight: Promise<void> | null = null
+  private autoAttached = false
+  private inFlight: Promise<UpdateCheckResult> | null = null
   private lastAttempt = 0
   private lastFailure = 0
 
@@ -268,7 +327,16 @@ export class UpdateMonitor {
     this.fetchImpl = options.fetchImpl ?? defaultFetch()
     this.storage = options.storage === undefined ? defaultStorage() : options.storage
     this.now = options.now ?? (() => Date.now())
-    this.enabled = options.enabled ?? autoUpdateCheckEnabled()
+    this.featureEnabled = options.featureEnabled ?? options.enabled ?? updateFeatureEnabled()
+    const savedAutoCheck = readAutoCheckPreference(this.storage)
+    this.autoCheck = this.featureEnabled
+      ? (options.autoCheck ?? savedAutoCheck ?? autoUpdateCheckEnabled())
+      : false
+    this.state = {
+      ...this.state,
+      featureEnabled: this.featureEnabled,
+      autoCheck: this.autoCheck,
+    }
     this.timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS
     this.cacheTtlMs = options.cacheTtlMs ?? UPDATE_CACHE_TTL_MS
     this.minIntervalMs = options.minIntervalMs ?? UPDATE_MIN_INTERVAL_MS
@@ -297,10 +365,8 @@ export class UpdateMonitor {
     return cached
   }
 
-  start() {
-    if (this.started || !this.enabled) return
-    this.started = true
-    this.restoreCache()
+  private attachAuto() {
+    if (this.autoAttached || !this.started || !this.featureEnabled || !this.autoCheck) return
     if (typeof window !== 'undefined') window.addEventListener('online', this.handleOnline)
     if (typeof document !== 'undefined')
       document.addEventListener('visibilitychange', this.handleVisibility)
@@ -308,17 +374,45 @@ export class UpdateMonitor {
       if (typeof document === 'undefined' || document.visibilityState !== 'hidden')
         void this.check()
     }, this.pollIntervalMs)
+    this.autoAttached = true
+  }
+
+  private detachAuto() {
+    if (!this.autoAttached) return
+    if (typeof window !== 'undefined') window.removeEventListener('online', this.handleOnline)
+    if (typeof document !== 'undefined')
+      document.removeEventListener('visibilitychange', this.handleVisibility)
+    if (this.timer) clearInterval(this.timer)
+    this.timer = null
+    this.autoAttached = false
+  }
+
+  start() {
+    if (this.started) return
+    this.started = true
+    if (!this.featureEnabled) return
+    this.restoreCache()
+    if (!this.autoCheck) return
+    this.attachAuto()
     void this.check()
   }
 
   stop() {
     if (!this.started) return
     this.started = false
-    if (typeof window !== 'undefined') window.removeEventListener('online', this.handleOnline)
-    if (typeof document !== 'undefined')
-      document.removeEventListener('visibilitychange', this.handleVisibility)
-    if (this.timer) clearInterval(this.timer)
-    this.timer = null
+    this.detachAuto()
+  }
+
+  setAutoCheck(value: boolean) {
+    if (!this.featureEnabled || this.autoCheck === value) return
+    this.autoCheck = value
+    writeAutoCheckPreference(this.storage, value)
+    this.emit({ autoCheck: value })
+    if (!this.started) return
+    if (value) {
+      this.attachAuto()
+      void this.check()
+    } else this.detachAuto()
   }
 
   private handleOnline = () => {
@@ -329,15 +423,24 @@ export class UpdateMonitor {
     if (typeof document !== 'undefined' && document.visibilityState === 'visible') void this.check()
   }
 
-  async check(force = false): Promise<void> {
-    if (!this.enabled) return
+  async check(force = false): Promise<UpdateCheckResult> {
+    if (!this.featureEnabled) return { status: 'disabled', release: this.state.latest }
     if (this.inFlight) return this.inFlight
     const now = this.now()
     const cached = this.restoreCache()
-    if (!force && cached && now - cached.checkedAt < this.cacheTtlMs) return
-    if (!force && this.lastAttempt && now - this.lastAttempt < this.minIntervalMs) return
-    if (!force && this.lastFailure && now - this.lastFailure < this.failureBackoffMs) return
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) return
+    const currentResult = (release: ReleaseInfo | null): UpdateCheckResult => ({
+      status:
+        release && isNewerVersion(release.version, this.currentVersion) ? 'updated' : 'current',
+      release,
+    })
+    if (!force && cached && now - cached.checkedAt < this.cacheTtlMs)
+      return currentResult(cached.release)
+    if (!force && this.lastAttempt && now - this.lastAttempt < this.minIntervalMs)
+      return currentResult(this.state.latest)
+    if (!force && this.lastFailure && now - this.lastFailure < this.failureBackoffMs)
+      return currentResult(this.state.latest)
+    if (typeof navigator !== 'undefined' && navigator.onLine === false)
+      return { status: 'offline', release: this.state.latest }
     this.lastAttempt = now
     this.emit({ checking: true, error: null })
     this.inFlight = this.fetchAndUpdate().finally(() => {
@@ -346,7 +449,7 @@ export class UpdateMonitor {
     return this.inFlight
   }
 
-  private async fetchAndUpdate() {
+  private async fetchAndUpdate(): Promise<UpdateCheckResult> {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), this.timeoutMs)
     try {
@@ -362,12 +465,15 @@ export class UpdateMonitor {
       this.lastFailure = 0
       writeCachedRelease(this.storage, release, checkedAt)
       this.emit({ latest: release, checking: false, lastChecked: checkedAt, error: null })
+      return {
+        status: isNewerVersion(release.version, this.currentVersion) ? 'updated' : 'current',
+        release,
+      }
     } catch (error) {
+      const message = error instanceof Error ? error.message : '更新检查失败'
       this.lastFailure = this.now()
-      this.emit({
-        checking: false,
-        error: error instanceof Error ? error.message : '更新检查失败',
-      })
+      this.emit({ checking: false, error: message })
+      return { status: 'error', error: message, release: this.state.latest }
     } finally {
       clearTimeout(timer)
     }
@@ -385,8 +491,12 @@ export class UpdateMonitor {
 export const updateMonitor = new UpdateMonitor()
 
 export function hasAvailableUpdate(
-  snapshot: Pick<UpdateSnapshot, 'latest'>,
+  snapshot: Pick<UpdateSnapshot, 'latest'> & Partial<Pick<UpdateSnapshot, 'featureEnabled'>>,
   currentVersion = APP_VERSION,
 ) {
-  return !!snapshot.latest && isNewerVersion(snapshot.latest.version, currentVersion)
+  return (
+    snapshot.featureEnabled !== false &&
+    !!snapshot.latest &&
+    isNewerVersion(snapshot.latest.version, currentVersion)
+  )
 }

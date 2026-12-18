@@ -1,12 +1,19 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  autoUpdateCheckEnabled,
   checkServerVersion,
   compareVersions,
   DEFAULT_UPDATE_REPOSITORY,
+  hasAvailableUpdate,
   isNewerVersion,
   parseLatestRelease,
   parseVersion,
+  readAutoCheckPreference,
+  UPDATE_CACHE_KEY,
+  UPDATE_SETTINGS_KEY,
+  updateFeatureEnabled,
   UpdateMonitor,
+  writeAutoCheckPreference,
 } from '../../src/app/update'
 
 const releaseBody = {
@@ -27,6 +34,7 @@ const jsonResponse = (value: unknown, status = 200) =>
 function memoryStorage() {
   const values = new Map<string, string>()
   return {
+    values,
     getItem: (key: string) => values.get(key) ?? null,
     setItem: (key: string, value: string) => {
       values.set(key, value)
@@ -179,5 +187,185 @@ describe('UpdateMonitor', () => {
       throw new Error('offline')
     })
     await expect(checkServerVersion(networkError as unknown as typeof fetch)).resolves.toBeNull()
+  })
+})
+
+describe('自动检测与手动检查设置', () => {
+  it('区分构建功能开关与自动检测默认策略', () => {
+    vi.stubEnv('VITE_UPDATE_CHECK', 'false')
+    expect(updateFeatureEnabled()).toBe(false)
+    expect(autoUpdateCheckEnabled()).toBe(false)
+    vi.stubEnv('VITE_UPDATE_CHECK', 'true')
+    expect(updateFeatureEnabled()).toBe(true)
+    expect(autoUpdateCheckEnabled()).toBe(true)
+    vi.unstubAllEnvs()
+  })
+
+  it('构建总开关关闭时不请求且手动检测返回 disabled', async () => {
+    const fetchImpl = vi.fn(async () => jsonResponse(releaseBody))
+    const monitor = new UpdateMonitor({
+      currentVersion: '1.0.0',
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      storage: memoryStorage(),
+      enabled: false,
+      timeoutMs: 100,
+    })
+    monitor.start()
+    await expect(monitor.check(true)).resolves.toMatchObject({ status: 'disabled' })
+    expect(fetchImpl).not.toHaveBeenCalled()
+    expect(monitor.getSnapshot()).toMatchObject({ featureEnabled: false, autoCheck: false })
+    monitor.setAutoCheck(true)
+    expect(monitor.getSnapshot().autoCheck).toBe(false)
+    monitor.stop()
+  })
+
+  it('自动检测偏好独立保存并在缓存清除后保留，损坏或禁用存储回退', () => {
+    const storage = memoryStorage()
+    writeAutoCheckPreference(storage, true)
+    expect(readAutoCheckPreference(storage)).toBe(true)
+    const monitor = new UpdateMonitor({
+      currentVersion: '1.0.0',
+      fetchImpl: vi.fn(async () => jsonResponse(releaseBody)) as unknown as typeof fetch,
+      storage,
+      enabled: true,
+      timeoutMs: 100,
+    })
+    expect(monitor.getSnapshot().autoCheck).toBe(true)
+    monitor.setAutoCheck(false)
+    expect(readAutoCheckPreference(storage)).toBe(false)
+    expect(monitor.getSnapshot().autoCheck).toBe(false)
+    storage.setItem(UPDATE_CACHE_KEY, 'stale cache')
+    storage.values.delete(UPDATE_CACHE_KEY)
+    expect(readAutoCheckPreference(storage)).toBe(false)
+    storage.setItem(UPDATE_SETTINGS_KEY, '{bad')
+    expect(readAutoCheckPreference(storage)).toBeNull()
+    const blocked = {
+      getItem: () => {
+        throw new Error('存储被禁用')
+      },
+      setItem: () => {
+        throw new Error('存储额度不足')
+      },
+    }
+    expect(readAutoCheckPreference(blocked)).toBeNull()
+    const fallback = new UpdateMonitor({
+      currentVersion: '1.0.0',
+      fetchImpl: vi.fn(async () => jsonResponse(releaseBody)) as unknown as typeof fetch,
+      storage: blocked,
+      enabled: true,
+      autoCheck: true,
+      timeoutMs: 100,
+    })
+    expect(() => fallback.setAutoCheck(false)).not.toThrow()
+    expect(fallback.getSnapshot().autoCheck).toBe(false)
+  })
+
+  it('关闭自动检测不自动请求，手动检测强制绕过新鲜缓存与失败退避', async () => {
+    const storage = memoryStorage()
+    const fetchImpl = vi.fn(async () => jsonResponse(releaseBody))
+    let now = 100000
+    const monitor = new UpdateMonitor({
+      currentVersion: '1.0.0',
+      repository: DEFAULT_UPDATE_REPOSITORY,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      storage,
+      now: () => now,
+      enabled: true,
+      autoCheck: false,
+      timeoutMs: 100,
+    })
+    monitor.start()
+    expect(fetchImpl).not.toHaveBeenCalled()
+    await expect(monitor.check(true)).resolves.toMatchObject({ status: 'updated' })
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    now += 1000
+    await expect(monitor.check()).resolves.toMatchObject({ status: 'updated' })
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    await expect(monitor.check(true)).resolves.toMatchObject({ status: 'updated' })
+    expect(fetchImpl).toHaveBeenCalledTimes(2)
+    monitor.stop()
+
+    const failingFetch = vi.fn(async () => jsonResponse({ error: 'rate limit' }, 429))
+    const failingNow = 200000
+    const failing = new UpdateMonitor({
+      currentVersion: '1.0.0',
+      fetchImpl: failingFetch as unknown as typeof fetch,
+      storage: memoryStorage(),
+      now: () => failingNow,
+      enabled: true,
+      autoCheck: false,
+      timeoutMs: 100,
+    })
+    await expect(failing.check(true)).resolves.toMatchObject({ status: 'error' })
+    await expect(failing.check()).resolves.toMatchObject({ status: 'current' })
+    expect(failingFetch).toHaveBeenCalledTimes(1)
+    await expect(failing.check(true)).resolves.toMatchObject({ status: 'error' })
+    expect(failingFetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('自动检测开启时启动会检查，关闭后持久化并可重新打开', async () => {
+    const storage = memoryStorage()
+    const fetchImpl = vi.fn(async () => jsonResponse(releaseBody))
+    const monitor = new UpdateMonitor({
+      currentVersion: '1.0.0',
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      storage,
+      enabled: true,
+      autoCheck: true,
+      timeoutMs: 100,
+    })
+    monitor.start()
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(1), { timeout: 500 })
+    monitor.setAutoCheck(false)
+    expect(readAutoCheckPreference(storage)).toBe(false)
+    expect(monitor.getSnapshot().autoCheck).toBe(false)
+    monitor.setAutoCheck(true)
+    expect(readAutoCheckPreference(storage)).toBe(true)
+    expect(monitor.getSnapshot().autoCheck).toBe(true)
+    monitor.stop()
+  })
+
+  it('返回结构化结果并处理离线与发现更新判断', async () => {
+    const fetchImpl = vi.fn(async () => jsonResponse(releaseBody))
+    const same = new UpdateMonitor({
+      currentVersion: '1.0.1',
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      storage: memoryStorage(),
+      enabled: true,
+      timeoutMs: 100,
+    })
+    await expect(same.check(true)).resolves.toMatchObject({ status: 'current' })
+    const newer = new UpdateMonitor({
+      currentVersion: '1.0.0',
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      storage: memoryStorage(),
+      enabled: true,
+      timeoutMs: 100,
+    })
+    await expect(newer.check(true)).resolves.toMatchObject({ status: 'updated' })
+    vi.stubGlobal('navigator', { onLine: false })
+    try {
+      const offlineFetch = vi.fn(async () => jsonResponse(releaseBody))
+      const offline = new UpdateMonitor({
+        currentVersion: '1.0.0',
+        fetchImpl: offlineFetch as unknown as typeof fetch,
+        storage: memoryStorage(),
+        enabled: true,
+        timeoutMs: 100,
+      })
+      await expect(offline.check(true)).resolves.toMatchObject({ status: 'offline' })
+      expect(offlineFetch).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    const release = {
+      repository: DEFAULT_UPDATE_REPOSITORY,
+      version: '1.0.1',
+      tag: 'v1.0.1',
+      url: releaseBody.html_url,
+    }
+    expect(hasAvailableUpdate({ latest: release, featureEnabled: true }, '1.0.0')).toBe(true)
+    expect(hasAvailableUpdate({ latest: release, featureEnabled: false }, '1.0.0')).toBe(false)
+    expect(hasAvailableUpdate({ latest: release, featureEnabled: true }, '1.0.1')).toBe(false)
   })
 })

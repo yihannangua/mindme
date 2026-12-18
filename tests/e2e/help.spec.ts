@@ -245,6 +245,7 @@ test('帮助文档说明如何更新到新版本', async ({ page }) => {
   await expect(
     help.getByText(/Mindme 只负责提示和刷新页面，不会自动升级服务器或本地文件/),
   ).toBeVisible()
+  await expect(help.getByText(/在「账号与同步」弹窗的「版本更新」中/)).toBeVisible()
   await help.getByRole('searchbox', { name: '搜索帮助文章' }).fill('Agent 部署')
   await expect(help.getByRole('heading', { name: '如何更新到新版本', exact: true })).toBeVisible()
 })
