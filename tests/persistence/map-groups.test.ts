@@ -1,9 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { groupIdForMap, MapGroupStorage } from '../../src/persistence/map-groups'
+import { MapGroupStorage } from '../../src/persistence/map-groups'
 
-const backend = (initial: string | null = null) => {
-  const values = new Map<string, string>()
-  if (initial !== null) values.set('mindme.map-groups.v1', initial)
+const backend = (initial: Record<string, string> = {}) => {
+  const values = new Map<string, string>(Object.entries(initial))
   return {
     getItem: (key: string) => values.get(key) ?? null,
     setItem: (key: string, value: string) => void values.set(key, value),
@@ -11,53 +10,64 @@ const backend = (initial: string | null = null) => {
   }
 }
 
-describe('脑图分组本机偏好', () => {
-  it('新建、重命名、折叠和移动分组，重新加载后保留', () => {
+describe('脑图分组本机折叠与旧数据迁移', () => {
+  it('合并同步分组和本机折叠状态，折叠只写入本机偏好', () => {
     const storage = backend()
     const store = new MapGroupStorage(() => storage)
-    let state = store.load()
-    expect(state).toEqual({ version: 1, groups: [], assignments: {} })
-
-    state = store.create(state, ' 工作 ')
-    expect(state.groups[0].name).toBe('工作')
-    const id = state.groups[0].id
-    expect(() => store.create(state, '工作')).toThrow('分组名称已存在')
-    expect(() => store.create(state, '   ')).toThrow('分组名称不能为空')
-
-    state = store.rename(state, id, '项目')
-    expect(state.groups[0].name).toBe('项目')
-    state = store.toggle(state, id)
-    expect(state.groups[0].collapsed).toBe(true)
-    state = store.assign(state, 'map-1', id)
-    expect(groupIdForMap(state, 'map-1')).toBe(id)
-    store.save(state)
-
-    const restored = new MapGroupStorage(() => storage).load()
-    expect(restored.groups[0].name).toBe('项目')
-    expect(restored.groups[0].collapsed).toBe(true)
-    expect(groupIdForMap(restored, 'map-1')).toBe(id)
-  })
-
-  it('损坏数据回退为空，未知分组归入未分组', () => {
-    expect(new MapGroupStorage(() => backend('{bad')).load()).toEqual({
-      version: 1,
-      groups: [],
-      assignments: {},
-    })
-    const storage = backend(
-      JSON.stringify({
-        version: 1,
-        groups: [{ id: 'group-a', name: '组', order: 0, collapsed: false }],
-        assignments: { 'map-1': 'missing', 'map-2': 'group-a' },
-      }),
+    const view = store.view(
+      {
+        groups: [{ id: 'group-a', name: '工作', order: 0 }],
+        assignments: { 'map-1': 'group-a' },
+      },
+      store.loadCollapsed(),
     )
-    const state = new MapGroupStorage(() => storage).load()
-    expect(state.assignments).toEqual({ 'map-2': 'group-a' })
-    expect(groupIdForMap(state, 'map-1')).toBeNull()
-    expect(groupIdForMap(state, 'map-2')).toBe('group-a')
+    expect(view).toEqual({
+      version: 1,
+      groups: [{ id: 'group-a', name: '工作', order: 0, collapsed: false }],
+      assignments: { 'map-1': 'group-a' },
+    })
+    expect(store.toggleCollapsed('group-a')).toEqual({ 'group-a': true })
+    const restored = new MapGroupStorage(() => storage)
+    expect(restored.loadCollapsed()).toEqual({ 'group-a': true })
+    expect(
+      restored.view(
+        view.groups.length ? { groups: view.groups, assignments: view.assignments } : undefined,
+        restored.loadCollapsed(),
+      ).groups[0].collapsed,
+    ).toBe(true)
   })
 
-  it('存储不可用时仍可在当前页面操作', () => {
+  it('读取旧 localStorage 分组并保留折叠，迁移标记可重复读取', () => {
+    const storage = backend({
+      'mindme.map-groups.v1': JSON.stringify({
+        version: 1,
+        groups: [
+          { id: 'group-a', name: ' 工作 ', order: 1, collapsed: true },
+          { id: 'group-b', name: '生活', order: 0, collapsed: false },
+        ],
+        assignments: { 'map-1': 'group-a', 'map-2': 'missing' },
+      }),
+    })
+    const store = new MapGroupStorage(() => storage)
+    const legacy = store.legacyData()
+    expect(legacy?.mapGroups).toEqual({
+      groups: [
+        { id: 'group-b', name: '生活', order: 0 },
+        { id: 'group-a', name: '工作', order: 1 },
+      ],
+      assignments: { 'map-1': 'group-a' },
+    })
+    expect(legacy?.collapsed).toEqual({ 'group-a': true })
+    expect(store.loadCollapsed()).toEqual({ 'group-a': true })
+    expect(store.legacyMigrated()).toBe(false)
+    store.markLegacyMigrated()
+    expect(new MapGroupStorage(() => storage).legacyMigrated()).toBe(true)
+  })
+
+  it('损坏旧数据回退为空，存储不可用时仍可返回当前视图', () => {
+    expect(
+      new MapGroupStorage(() => backend({ 'mindme.map-groups.v1': '{bad' })).legacyData(),
+    ).toBeNull()
     const store = new MapGroupStorage(() => ({
       getItem: () => {
         throw new Error('存储被禁用')
@@ -66,9 +76,13 @@ describe('脑图分组本机偏好', () => {
         throw new Error('存储额度不足')
       },
     }))
-    let state = store.load()
-    state = store.create(state, '离线')
-    state = store.save(state)
-    expect(state.groups[0].name).toBe('离线')
+    expect(store.loadCollapsed()).toEqual({})
+    expect(() => store.toggleCollapsed('group-a')).not.toThrow()
+    expect(
+      store.view(
+        { groups: [{ id: 'group-a', name: '工作', order: 0 }], assignments: {} },
+        store.loadCollapsed(),
+      ).groups[0].collapsed,
+    ).toBe(false)
   })
 })

@@ -124,7 +124,11 @@ export function createMindmeServer(
           ok: !closing,
           version: APP_VERSION,
           schemaVersion: 1,
-          capabilities: { nodeStyleFields: true, agentReadonly: config.agentReadonly },
+          capabilities: {
+            nodeStyleFields: true,
+            agentReadonly: config.agentReadonly,
+            mapGroups: true,
+          },
           backend: 'node-sqlite',
           migrationReady: migrationReady(),
         },
@@ -341,7 +345,12 @@ export function createMindmeServer(
       return json({ recoveryCodes: codes })
     }
     if (pathname === '/api/sync' && request.method === 'POST') {
-      let body: { schemaVersion: number; since: number; operations: Operation[] }
+      let body: {
+        schemaVersion: number
+        since: number
+        operations: Operation[]
+        capabilities?: { mapGroups?: boolean }
+      }
       try {
         body = (await readJson(request, LIMITS.requestBytes)) as typeof body
         if (
@@ -356,7 +365,10 @@ export function createMindmeServer(
       } catch {
         return json({ error: '同步格式不合法或请求过大' }, 400)
       }
-      return json({ ...space.sync(body.since, body.operations, Date.now()), subject: session.sub })
+      return json({
+        ...space.sync(body.since, body.operations, Date.now(), body.capabilities),
+        subject: session.sub,
+      })
     }
     return json({ error: '接口不存在' }, 404)
   }

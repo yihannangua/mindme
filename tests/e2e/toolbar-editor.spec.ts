@@ -351,6 +351,34 @@ test('脑图分组支持新建、移动、折叠、重命名并在刷新后保�
   await expect(mapButton).toBeVisible()
 })
 
+test('旧本机分组首次打开迁移为空间分组并保留本机折叠，刷新不重复迁移', async ({ page }) => {
+  await page.goto('/')
+  await expect(page.getByRole('button', { name: '我的第一个脑图', exact: true })).toBeVisible()
+  await page.evaluate(() => {
+    localStorage.removeItem('mindme.map-groups.ui.v1')
+    localStorage.removeItem('mindme.map-groups.migrated.v1')
+    localStorage.setItem(
+      'mindme.map-groups.v1',
+      JSON.stringify({
+        version: 1,
+        groups: [{ id: 'group-legacy', name: '旧分组', order: 0, collapsed: true }],
+        assignments: {},
+      }),
+    )
+  })
+  await page.reload()
+  await expect(page.getByRole('button', { name: '展开分组 旧分组', exact: true })).toBeVisible()
+  const stored = await page.evaluate(() => ({
+    legacy: localStorage.getItem('mindme.map-groups.v1'),
+    migrated: localStorage.getItem('mindme.map-groups.migrated.v1'),
+  }))
+  expect(stored.migrated).toBe('1')
+  expect(stored.legacy).toContain('旧分组')
+  await page.reload()
+  await expect(page.getByRole('button', { name: '展开分组 旧分组', exact: true })).toBeVisible()
+  await expect(page.getByRole('group', { name: '分组 旧分组', exact: true })).toHaveCount(1)
+})
+
 test('左侧脑图拖到分组可变更所属分组，拖回未分组也生效', async ({ page }) => {
   await page.goto('/')
   const mapButton = page.getByRole('button', { name: '我的第一个脑图', exact: true })

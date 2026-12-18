@@ -1,7 +1,7 @@
 import { validateSpace } from '../src/domain/model'
 import { assert, safeId } from '../src/domain/types'
 import { newServerState, type ServerState } from '../src/sync/protocol'
-import type { StorageSql } from './storage'
+import { readMapGroups, type StorageSql } from './storage'
 export function loadState(sql: StorageSql): ServerState {
   const state = newServerState()
   state.seq = Number(
@@ -24,6 +24,8 @@ export function loadState(sql: StorageSql): ServerState {
     const tab = JSON.parse(row.data)
     state.space.tabs[tab.mapId] = tab
   }
+  const mapGroups = readMapGroups(sql, state.space.maps)
+  if (mapGroups) state.space.mapGroups = mapGroups
   for (const row of sql.exec<{ field_key: string; data: string }>(
     'SELECT field_key,data FROM field_versions',
   ))

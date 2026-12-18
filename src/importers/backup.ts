@@ -1,11 +1,14 @@
 import { selectedForest } from '../domain/branches'
 import { children, makeNode, uniqueName, validateMap, validateSpace } from '../domain/model'
+import { mapGroupNameKey, validateMapGroups } from '../domain/map-groups'
 import {
   assert,
   clone,
   LIMITS,
+  safeId,
   type Context,
   type MapContent,
+  type MapGroups,
   type MindMap,
   type Space,
   type TabState,
@@ -18,6 +21,7 @@ export interface Backup {
   exportedAt: number
   maps: MapContent[]
   tabs: TabState[]
+  mapGroups?: MapGroups
 }
 export function exportBackup(space: Space, now: number, mapId?: string): Backup {
   const maps = Object.values(space.maps)
@@ -26,6 +30,14 @@ export function exportBackup(space: Space, now: number, mapId?: string): Backup 
       clone({ id, title, rootId, nodes, deletedAt }),
     )
   const ids = new Set(maps.map((map) => map.id))
+  const mapGroups = space.mapGroups
+    ? {
+        groups: clone(space.mapGroups.groups),
+        assignments: Object.fromEntries(
+          Object.entries(space.mapGroups.assignments).filter(([mapId]) => ids.has(mapId)),
+        ),
+      }
+    : undefined
   return {
     format: 'mindme',
     schemaVersion: 1,
@@ -35,6 +47,7 @@ export function exportBackup(space: Space, now: number, mapId?: string): Backup 
       .filter((tab) => ids.has(tab.mapId))
       .sort((a, b) => a.order - b.order)
       .map(clone),
+    ...(mapGroups ? { mapGroups } : {}),
   }
 }
 export function parseBackup(text: string): Backup {
@@ -73,6 +86,10 @@ export function parseBackup(text: string): Backup {
       '备份标签数据损坏',
     )
     tabs.add(tab.mapId)
+  }
+  if (value.mapGroups !== undefined) {
+    const mapsById = Object.fromEntries(value.maps.map((map) => [map.id, map]))
+    validateMapGroups(value.mapGroups, mapsById)
   }
   return value
 }
@@ -115,6 +132,42 @@ export function importBackup(space: Space, backup: Backup, ctx: Context): Space 
   }
   for (const id of remap.values())
     if (!next.tabs[id]) next.tabs[id] = { mapId: id, order: order++, open: false, pinned: false }
+  if (backup.mapGroups) {
+    const current = next.mapGroups ?? { groups: [], assignments: {} }
+    const groups = current.groups.map((group) => ({ ...group }))
+    const groupRemap = new Map<string, string>()
+    const groupIds = new Set(groups.map((group) => group.id))
+    for (const group of [...backup.mapGroups.groups].sort(
+      (a, b) => a.order - b.order || a.name.localeCompare(b.name),
+    )) {
+      const existing = groups.find(
+        (item) => mapGroupNameKey(item.name) === mapGroupNameKey(group.name),
+      )
+      if (existing) {
+        groupRemap.set(group.id, existing.id)
+        continue
+      }
+      let id = group.id
+      if (!safeId(id) || groupIds.has(id)) id = `group-${ctx.id()}`
+      while (groupIds.has(id)) id = `group-${ctx.id()}`
+      groups.push({
+        id,
+        name: group.name,
+        order: Math.max(-1, ...groups.map((item) => item.order)) + 1,
+      })
+      groupIds.add(id)
+      groupRemap.set(group.id, id)
+    }
+    const assignments = { ...current.assignments }
+    for (const [oldMapId, oldGroupId] of Object.entries(backup.mapGroups.assignments)) {
+      const newMapId = remap.get(oldMapId),
+        newGroupId = groupRemap.get(oldGroupId)
+      if (newMapId && newGroupId) assignments[newMapId] = newGroupId
+    }
+    next.mapGroups =
+      groups.length || Object.keys(assignments).length ? { groups, assignments } : undefined
+    if (!next.mapGroups) delete next.mapGroups
+  }
   validateSpace(next)
   return next
 }

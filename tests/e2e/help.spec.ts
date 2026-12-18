@@ -258,7 +258,7 @@ test('帮助文档说明脑图分组和 Home 全屏', async ({ page }) => {
   await expect(help.getByRole('heading', { name: '用分组整理脑图', exact: true })).toBeVisible()
   await expect(
     help.getByText(
-      '分组和折叠状态保存在当前浏览器，不会同步到其他设备；脑图内容和名称仍按原有方式同步。',
+      '分组名称、顺序和脑图归属会随脑图同步；分组折叠状态只保存在当前浏览器，不会同步到其他设备。',
     ),
   ).toBeVisible()
   await nav.getByRole('button', { name: /^画布与分区/ }).click()

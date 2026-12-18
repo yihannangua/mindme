@@ -5,12 +5,16 @@ import { diffSpace } from '../../src/domain/operations'
 import { maintenance } from '../../src/domain/commands'
 import { clone, LIMITS, type Operation } from '../../src/domain/types'
 import {
+  clientSupportsMapGroups,
+  filterClientChanges,
   mergeOperation,
   newServerState,
+  spaceForClient,
   type OperationResult,
   type ServerState,
+  type SyncClientCapabilities,
 } from '../../src/sync/protocol'
-import { initializeStorage, persistState, readDelta } from './storage'
+import { initializeStorage, persistState, readDelta, readMapGroups } from './storage'
 import { storageFailure } from '../api/failures'
 import { exportMigration } from '../../shared/state'
 import type { Session } from '../auth/session'
@@ -53,6 +57,8 @@ export class SpaceObject extends DurableObject<Env> {
       const tab = JSON.parse(row.data)
       state.space.tabs[tab.mapId] = tab
     }
+    const mapGroups = readMapGroups(this.sql, state.space.maps)
+    if (mapGroups) state.space.mapGroups = mapGroups
     for (const row of this.sql.exec<{ field_key: string; data: string }>(
       'SELECT field_key,data FROM field_versions',
     ))
@@ -143,7 +149,12 @@ export class SpaceObject extends DurableObject<Env> {
       return new Response(null, { status: 101, webSocket: client })
     }
     if (path !== '/api/sync' || request.method !== 'POST') return json({ error: '接口不存在' }, 404)
-    let body: { schemaVersion: number; since: number; operations: Operation[] }
+    let body: {
+      schemaVersion: number
+      since: number
+      operations: Operation[]
+      capabilities?: SyncClientCapabilities
+    }
     try {
       body = (await readJson(request, LIMITS.requestBytes)) as typeof body
       if (
@@ -173,10 +184,13 @@ export class SpaceObject extends DurableObject<Env> {
           seq,
           space: null,
           baseSeq: body.since,
-          changes,
+          changes: filterClientChanges(changes, body.capabilities),
           results: [],
           serverTime: Date.now(),
           subject: request.headers.get('X-Auth-Sub'),
+          ...(clientSupportsMapGroups(body.capabilities)
+            ? { mapGroups: readMapGroups(this.sql) ?? null }
+            : {}),
         })
     }
     let responseState: ServerState,
@@ -214,11 +228,16 @@ export class SpaceObject extends DurableObject<Env> {
     return json({
       schemaVersion: 1,
       seq: responseState!.seq,
-      space: changes !== null ? null : responseState!.space,
-      ...(changes !== null ? { baseSeq: body.since, changes } : {}),
+      space: changes !== null ? null : spaceForClient(responseState!.space, body.capabilities),
+      ...(changes !== null
+        ? { baseSeq: body.since, changes: filterClientChanges(changes, body.capabilities) }
+        : {}),
       results,
       serverTime: Date.now(),
       subject: request.headers.get('X-Auth-Sub'),
+      ...(clientSupportsMapGroups(body.capabilities)
+        ? { mapGroups: responseState!.space.mapGroups ?? null }
+        : {}),
     })
   }
   private broadcast(seq: number) {

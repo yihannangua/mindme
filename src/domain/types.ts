@@ -1,4 +1,5 @@
 export const SCHEMA_VERSION = 1 as const
+export const SPACE_SCOPE = '_space'
 export const LIMITS = {
   nodes: 50000,
   depth: 128,
@@ -129,10 +130,20 @@ export interface TabState {
   pinned: boolean
   open: boolean
 }
+export interface MapGroup {
+  id: string
+  name: string
+  order: number
+}
+export interface MapGroups {
+  groups: MapGroup[]
+  assignments: Record<string, string>
+}
 export interface Space {
   schemaVersion: 1
   maps: Record<string, MindMap>
   tabs: Record<string, TabState>
+  mapGroups?: MapGroups
 }
 export interface Stamp {
   deviceId: string

@@ -10,6 +10,7 @@ import {
   parseBackup,
 } from '../../src/importers/backup'
 import { children, makeNode } from '../../src/domain/model'
+import { addMapGroup, moveMapToGroup } from '../../src/domain/map-groups'
 import { clone, LIMITS } from '../../src/domain/types'
 import { ctx, first, seed } from '../helpers'
 const xml = `<xmap-content xmlns="urn:xmind:xmap:xmlns:content:2.0"><sheet><topic id="a"><title>第一张</title><children><topics type="attached"><topic id="b"><title>子主题</title><markers><marker-ref marker-id="task-half"/><marker-ref marker-id="flag-blue"/><marker-ref marker-id="unknown"/></markers></topic></topics></children></topic></sheet><sheet><topic id="c"><title>第二张</title></topic></sheet></xmap-content>`
@@ -115,6 +116,22 @@ describe('导入与备份原子边界', () => {
       '测试脑图 (2)',
     )
     expect(new Set(Object.values(restored.maps).flatMap((m) => Object.keys(m.nodes))).size).toBe(6)
+  })
+  it('JSON 备份保留分组定义和归属并重映射新脑图', () => {
+    let source = seed()
+    const mapId = first(source).id
+    source = moveMapToGroup(addMapGroup(source, '工作', 'group-a'), mapId, 'group-a')
+    const backup = parseBackup(JSON.stringify(exportBackup(source, 9000)))
+    expect(backup.mapGroups?.groups).toEqual([{ id: 'group-a', name: '工作', order: 0 }])
+    expect(backup.mapGroups?.assignments).toEqual({ [mapId]: 'group-a' })
+    const restored = importBackup(source, backup, ctx())
+    expect(Object.keys(restored.maps)).toHaveLength(2)
+    expect(restored.mapGroups?.groups).toHaveLength(1)
+    const importedMapId = Object.keys(restored.maps).find((id) => id !== mapId)!
+    expect(restored.mapGroups?.assignments[importedMapId]).toBe('group-a')
+    const oldBackup = { ...backup }
+    delete oldBackup.mapGroups
+    expect(parseBackup(JSON.stringify(oldBackup)).mapGroups).toBeUndefined()
   })
   it('恶意 JSON、未知版本和悬空标签均拒绝', () => {
     expect(() => parseBackup('{')).toThrow('损坏')
