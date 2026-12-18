@@ -1,10 +1,12 @@
 import { validateMap, validateSpace } from './model'
+import { removeMapGroupAssignment } from './map-groups'
 import {
   assert,
   clone,
   equal,
   MARKERS,
   own,
+  SPACE_SCOPE,
   type Change,
   type HistoryChange,
   type MarkerCategory,
@@ -89,6 +91,7 @@ export function diffSpace(before: Space, after: Space): Change[] {
   }
   for (const mapId of Object.keys(after.tabs))
     if (!own(before.tabs, mapId)) add(mapId, '$tab', null, after.tabs[mapId])
+  add(SPACE_SCOPE, '$mapGroups', before.mapGroups, after.mapGroups)
   return changes
 }
 export function readField(
@@ -98,6 +101,7 @@ export function readField(
   const map = space.maps[change.mapId]
   if (change.field === '$map') return map ?? null
   if (change.field === '$tab') return space.tabs[change.mapId] ?? null
+  if (change.field === '$mapGroups') return space.mapGroups ?? null
   if (change.field.startsWith('tab:'))
     return space.tabs[change.mapId]?.[change.field.slice(4) as 'open'] ?? null
   if (!map) return null
@@ -114,8 +118,16 @@ export function applyChanges(space: Space, changes: Change[], now: number): Spac
   for (const change of changes) {
     const { mapId, nodeId, field, after } = change
     if (field === '$map') {
-      if (after === null) delete next.maps[mapId]
-      else next.maps[mapId] = clone(after) as Space['maps'][string]
+      if (after === null) {
+        delete next.maps[mapId]
+        removeMapGroupAssignment(next, mapId)
+      } else next.maps[mapId] = clone(after) as Space['maps'][string]
+      continue
+    }
+    if (field === '$mapGroups') {
+      assert(mapId === SPACE_SCOPE, '分组字段不合法')
+      if (after === null) delete next.mapGroups
+      else next.mapGroups = clone(after) as Space['mapGroups']
       continue
     }
     if (field === '$tab') {

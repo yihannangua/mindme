@@ -51,7 +51,14 @@ import {
   markerLabel,
   markerUsageStorage,
 } from './persistence/marker-usage'
-import { groupIdForMap, mapGroupStorage, type MapGroupState } from './persistence/map-groups'
+import {
+  addMapGroup as addMapGroupToSpace,
+  moveMapToGroup as moveMapToGroupInSpace,
+  normalizeMapGroups,
+  renameMapGroup as renameMapGroupInSpace,
+  setSpaceMapGroups,
+} from './domain/map-groups'
+import { groupIdForMap, mapGroupStorage } from './persistence/map-groups'
 import { restoreSelection, retainSelection, singleSelection } from './editor/selection'
 import { Workspace } from './workspace/Workspace'
 import { MapGroupList } from './workspace/MapGroupList'
@@ -123,11 +130,11 @@ export default function App() {
     sidebarState.save(sidebarVisibility)
   }, [sidebarVisibility])
   const [markerUsage, setMarkerUsage] = useState(() => markerUsageStorage.load())
-  const [mapGroups, setMapGroups] = useState(() => mapGroupStorage.load())
+  const [groupCollapsed, setGroupCollapsed] = useState<Record<string, boolean>>(() =>
+    mapGroupStorage.loadCollapsed(),
+  )
+  const mapGroups = mapGroupStorage.view(space?.mapGroups, groupCollapsed)
   const [renameGroupId, setRenameGroupId] = useState('')
-  const saveMapGroups = useCallback((next: MapGroupState) => {
-    setMapGroups(mapGroupStorage.save(next))
-  }, [])
   const selectedId = selection.activeId
   const setSelectedId = useCallback((id: string | null) => setSelection(singleSelection(id)), [])
   const setActiveId = useCallback((id: string) => {
@@ -162,6 +169,7 @@ export default function App() {
     [filter, setFilter] = useState('')
   const [syncStatus, setSyncStatus] = useState<ConnectionStatus>('local'),
     [syncDetail, setSyncDetail] = useState(''),
+    [sessionChecked, setSessionChecked] = useState(false),
     [session, setSession] = useState<SessionInfo | null>(null)
   const [name, setName] = useState(''),
     [dialogError, setDialogError] = useState(''),
@@ -198,6 +206,40 @@ export default function App() {
     updateMonitor.start()
     return () => updateMonitor.stop()
   }, [])
+  const groupMigrationStarted = useRef(false)
+  useEffect(() => {
+    if (!space || groupMigrationStarted.current) return
+    if (mapGroupStorage.legacyMigrated()) {
+      groupMigrationStarted.current = true
+      return
+    }
+    if (space.mapGroups?.groups.length) {
+      groupMigrationStarted.current = true
+      mapGroupStorage.markLegacyMigrated()
+      return
+    }
+    // 云端状态未确认前先等待，避免新设备用旧本机分组覆盖云端已有分组。
+    if (!sessionChecked) return
+    if (session?.configured && session.authenticated && syncStatus !== 'synced') return
+    groupMigrationStarted.current = true
+    const legacy = mapGroupStorage.legacyData()
+    if (legacy) {
+      const normalized = normalizeMapGroups(legacy.mapGroups, { maps: space.maps })
+      if (normalized.groups.length) {
+        void guard(async () => {
+          await appStore.transform(
+            (current) => setSpaceMapGroups(current, normalized),
+            undefined,
+            false,
+            true,
+          )
+          mapGroupStorage.markLegacyMigrated()
+        })
+        return
+      }
+    }
+    mapGroupStorage.markLegacyMigrated()
+  }, [space, sessionChecked, session?.configured, session?.authenticated, syncStatus, guard])
   useEffect(() => {
     if (!state.snapshot) return
     const client = new SyncClient(
@@ -206,7 +248,10 @@ export default function App() {
         setSyncStatus(status)
         setSyncDetail(detail ?? '')
       },
-      setSession,
+      (info) => {
+        setSession(info)
+        setSessionChecked(true)
+      },
       import.meta.env.DEV,
     )
     sync.current = client
@@ -530,26 +575,43 @@ export default function App() {
     setDialogError('')
     setDialog('rename-group')
   }
-  const createMapGroup = () => {
+  const createMapGroup = async () => {
     try {
-      saveMapGroups(mapGroupStorage.create(mapGroups, name))
+      await appStore.transform(
+        (current) => addMapGroupToSpace(current, name, `group-${crypto.randomUUID()}`),
+        undefined,
+        false,
+        true,
+      )
       setDialog('')
     } catch (error) {
       setDialogError(message(error))
     }
   }
-  const renameMapGroup = () => {
+  const renameMapGroup = async () => {
     try {
-      saveMapGroups(mapGroupStorage.rename(mapGroups, renameGroupId, name))
+      await appStore.transform(
+        (current) => renameMapGroupInSpace(current, renameGroupId, name),
+        undefined,
+        false,
+        true,
+      )
       setDialog('')
     } catch (error) {
       setDialogError(message(error))
     }
   }
-  const toggleMapGroup = (id: string) => saveMapGroups(mapGroupStorage.toggle(mapGroups, id))
+  const toggleMapGroup = (id: string) => setGroupCollapsed(mapGroupStorage.toggleCollapsed(id))
   const assignMapGroup = (mapId: string, groupId: string | null) => {
-    saveMapGroups(mapGroupStorage.assign(mapGroups, mapId, groupId))
-    notify(groupId ? '已移动到分组' : '已移到未分组')
+    void guard(async () => {
+      await appStore.transform(
+        (current) => moveMapToGroupInSpace(current, mapId, groupId),
+        undefined,
+        false,
+        true,
+      )
+      notify(groupId ? '已移动到分组' : '已移到未分组')
+    })
   }
   const newMap = async () => {
     try {
@@ -1604,8 +1666,8 @@ export default function App() {
           <form
             onSubmit={(event) => {
               event.preventDefault()
-              if (dialog === 'new-group') createMapGroup()
-              else renameMapGroup()
+              if (dialog === 'new-group') void createMapGroup()
+              else void renameMapGroup()
             }}
           >
             <label className="field-label" htmlFor="group-name">
@@ -1619,7 +1681,7 @@ export default function App() {
               placeholder="例如：工作"
               onChange={(event) => setName(event.target.value)}
             />
-            <p className="muted">分组只保存在当前浏览器，不影响脑图内容和云端同步。</p>
+            <p className="muted">分组名称和归属会随脑图同步；分组折叠状态只保存在当前浏览器。</p>
             {dialogError && (
               <p role="alert" className="error-message">
                 {dialogError}

@@ -47,7 +47,7 @@ async function route(request: Request, env: Env): Promise<Response> {
       ok: true,
       version: APP_VERSION,
       schemaVersion: 1,
-      capabilities: { nodeStyleFields: true },
+      capabilities: { nodeStyleFields: true, mapGroups: true },
     })
   if (!path.startsWith('/auth/') && !path.startsWith('/api/')) return env.ASSETS.fetch(request)
   if (path === '/api/migration/export') {

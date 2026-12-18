@@ -7,7 +7,9 @@ import {
   MARKERS,
   own,
   safeId,
+  SPACE_SCOPE,
   type Change,
+  type MapGroups,
   type Operation,
   type Space,
   type Stamp,
@@ -29,6 +31,9 @@ export interface ServerState {
   tombstones: Record<string, { seq: number; stamp: Stamp }>
   results: Record<string, OperationResult>
 }
+export interface SyncClientCapabilities {
+  mapGroups?: boolean
+}
 export interface SyncResponse {
   schemaVersion: 1
   space: Space | null
@@ -38,6 +43,22 @@ export interface SyncResponse {
   results: OperationResult[]
   serverTime: number
   subject: string
+  mapGroups?: MapGroups | null
+}
+export const clientSupportsMapGroups = (capabilities?: SyncClientCapabilities) =>
+  capabilities?.mapGroups === true
+export function filterClientChanges(
+  changes: Change[],
+  capabilities?: SyncClientCapabilities,
+): Change[] {
+  return clientSupportsMapGroups(capabilities)
+    ? changes
+    : changes.filter((change) => change.field !== '$mapGroups')
+}
+export function spaceForClient(space: Space, capabilities?: SyncClientCapabilities): Space {
+  if (clientSupportsMapGroups(capabilities) || !space.mapGroups) return space
+  const { mapGroups: _mapGroups, ...rest } = space
+  return rest
 }
 export const newServerState = (): ServerState => ({
   schemaVersion: 1,
@@ -83,35 +104,37 @@ export function validateOperation(op: Operation): boolean {
         safeId(c.mapId) &&
         (c.nodeId === undefined || safeId(c.nodeId)) &&
         typeof c.field === 'string' &&
-        (c.nodeId
-          ? markerField(c.field) ||
-            [
-              '$node',
-              'parentId',
-              'order',
-              'text',
-              'collapsed',
-              'position',
-              'side',
-              'fontFamily',
-              'fontSize',
-              'backgroundColor',
-              'summaryOf',
-            ].includes(c.field)
-          : [
-              '$map',
-              '$tab',
-              'title',
-              'deletedAt',
-              'history',
-              'history-add',
-              'historyDirtySince',
-              'links',
-              'summaries',
-              'tab:open',
-              'tab:pinned',
-              'tab:order',
-            ].includes(c.field)),
+        (c.mapId === SPACE_SCOPE
+          ? c.nodeId === undefined && c.field === '$mapGroups'
+          : c.nodeId
+            ? markerField(c.field) ||
+              [
+                '$node',
+                'parentId',
+                'order',
+                'text',
+                'collapsed',
+                'position',
+                'side',
+                'fontFamily',
+                'fontSize',
+                'backgroundColor',
+                'summaryOf',
+              ].includes(c.field)
+            : [
+                '$map',
+                '$tab',
+                'title',
+                'deletedAt',
+                'history',
+                'history-add',
+                'historyDirtySince',
+                'links',
+                'summaries',
+                'tab:open',
+                'tab:pinned',
+                'tab:order',
+              ].includes(c.field)),
     )
   )
 }

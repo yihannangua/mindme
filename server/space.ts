@@ -1,8 +1,16 @@
 import { loadState } from '../shared/state'
-import { persistState, readDelta } from '../shared/storage'
+import { persistState, readDelta, readMapGroups } from '../shared/storage'
 import { clone, type Operation } from '../src/domain/types'
 import { maintenance } from '../src/domain/commands'
-import { mergeOperation, type OperationResult, type ServerState } from '../src/sync/protocol'
+import {
+  clientSupportsMapGroups,
+  filterClientChanges,
+  mergeOperation,
+  spaceForClient,
+  type OperationResult,
+  type ServerState,
+  type SyncClientCapabilities,
+} from '../src/sync/protocol'
 import type { Session } from '../workers/auth/session'
 import { ServerDatabase } from './database'
 export class PersonalSpace {
@@ -106,7 +114,7 @@ export class PersonalSpace {
       sub,
     )
   }
-  sync(since: number, operations: Operation[], now: number) {
+  sync(since: number, operations: Operation[], now: number, capabilities?: SyncClientCapabilities) {
     const sql = this.database.sql,
       current = Number(this.database.readMeta('seq') ?? 0)
     if (!operations.length) {
@@ -117,9 +125,12 @@ export class PersonalSpace {
           seq: current,
           space: null,
           baseSeq: since,
-          changes,
+          changes: filterClientChanges(changes, capabilities),
           results: [],
           serverTime: now,
+          ...(clientSupportsMapGroups(capabilities)
+            ? { mapGroups: readMapGroups(sql) ?? null }
+            : {}),
         }
     }
     const { state, results, changed } = this.database.transaction(() => {
@@ -149,10 +160,15 @@ export class PersonalSpace {
     return {
       schemaVersion: 1,
       seq: state.seq,
-      space: changes === null ? state.space : null,
-      ...(changes === null ? {} : { baseSeq: since, changes }),
+      space: changes === null ? spaceForClient(state.space, capabilities) : null,
+      ...(changes === null
+        ? {}
+        : { baseSeq: since, changes: filterClientChanges(changes, capabilities) }),
       results,
       serverTime: now,
+      ...(clientSupportsMapGroups(capabilities)
+        ? { mapGroups: state.space.mapGroups ?? null }
+        : {}),
     }
   }
   runJobs(now = Date.now()) {

@@ -31,6 +31,8 @@ const syncTimeoutMs = 30000
 const styleFields = new Set(['fontFamily', 'fontSize', 'backgroundColor'])
 const hasStyleChanges = (op: { changes: { field: string }[] }) =>
   op.changes.some((change) => styleFields.has(change.field))
+const hasMapGroupChanges = (op: { changes: { field: string }[] }) =>
+  op.changes.some((change) => change.field === '$mapGroups')
 const errorDetail = (error: unknown) =>
   error instanceof DOMException && error.name === 'TimeoutError'
     ? syncTimeoutDetail
@@ -304,19 +306,32 @@ export class SyncClient {
         batch.push(op)
         bytes += size
       }
-      if (batch.some(hasStyleChanges)) {
+      const styleChanges = batch.some(hasStyleChanges),
+        groupChanges = batch.some(hasMapGroupChanges)
+      if (styleChanges || groupChanges) {
         const health = await fetch('/api/health', {
           cache: 'no-store',
           signal: AbortSignal.timeout(10000),
         })
-        if (!health.ok) throw new Error('无法确认服务器版本，节点样式仍保存在本机，暂不提交。')
-        const status = (await health.json()) as { capabilities?: { nodeStyleFields?: boolean } }
-        if (status.capabilities?.nodeStyleFields !== true) {
+        if (!health.ok) throw new Error('无法确认服务器版本，修改仍保存在本机，暂不提交。')
+        const status = (await health.json()) as {
+          capabilities?: { nodeStyleFields?: boolean; mapGroups?: boolean }
+        }
+        if (styleChanges && status.capabilities?.nodeStyleFields !== true) {
           delay = 15000
           this.retryRequested = false
           this.notify(
             'error',
             '服务器版本不支持节点样式，修改保留在本机，升级服务器后将重试；请勿清除站点数据。',
+          )
+          return
+        }
+        if (groupChanges && status.capabilities?.mapGroups !== true) {
+          delay = 15000
+          this.retryRequested = false
+          this.notify(
+            'error',
+            '服务器版本不支持分组同步，修改保留在本机，升级服务器后将重试；请勿清除站点数据。',
           )
           return
         }
@@ -333,6 +348,7 @@ export class SyncClient {
             schemaVersion: 1,
             since: snapshot.serverSpace ? snapshot.serverSeq : 0,
             operations: batch,
+            capabilities: { mapGroups: true },
           }),
           signal: AbortSignal.timeout(syncTimeoutMs),
         })

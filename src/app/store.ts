@@ -494,6 +494,8 @@ export class AppStore {
         !this.unpersisted &&
         snapshot.outbox.length === 0 &&
         equal(snapshot.space, snapshot.serverSpace) &&
+        (response.mapGroups === undefined ||
+          equal(response.mapGroups ?? null, snapshot.space.mapGroups ?? null)) &&
         Object.entries(snapshot.localTabs ?? {}).every(
           ([mapId, open]) =>
             !snapshot.space.tabs[mapId] ||
@@ -513,6 +515,13 @@ export class AppStore {
           )
           return applyChanges(snapshot.serverSpace, response.changes, response.serverTime)
         })()
+      if (response.mapGroups !== undefined) {
+        if (response.mapGroups === null) delete confirmedSpace.mapGroups
+        else confirmedSpace.mapGroups = clone(response.mapGroups)
+      } else if (snapshot.space.mapGroups && !confirmedSpace.mapGroups) {
+        // 旧服务端不支持分组同步时保留本机分组，避免能力降级丢失本地数据。
+        confirmedSpace.mapGroups = clone(snapshot.space.mapGroups)
+      }
       validateSpace(confirmedSpace)
       snapshot.serverSpace = clone(confirmedSpace)
       if (

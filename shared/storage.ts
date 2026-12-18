@@ -6,8 +6,16 @@ export interface StorageSql {
   ): Iterable<T> & { toArray(): T[] }
 }
 import { diffSpace } from '../src/domain/operations'
+import { normalizeMapGroups } from '../src/domain/map-groups'
 import { nameKey } from '../src/domain/model'
-import { equal, LIMITS, type Change, type MindMap, type Space } from '../src/domain/types'
+import {
+  equal,
+  LIMITS,
+  type Change,
+  type MapGroups,
+  type MindMap,
+  type Space,
+} from '../src/domain/types'
 import type { ServerState } from '../src/sync/protocol'
 
 const schema = `CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -36,6 +44,21 @@ export function initializeStorage(sql: StorageSql) {
   // 已有 v1 对象唤醒只读；额度耗尽也不因无意义 DDL 阻断会话查询。
   sql.exec(schema)
   sql.exec('INSERT OR REPLACE INTO metadata(key,value) VALUES(?,?)', 'schemaVersion', '1')
+}
+export const MAP_GROUPS_META_KEY = 'mapGroups'
+export function readMapGroups(
+  sql: StorageSql,
+  maps?: Record<string, unknown>,
+): MapGroups | undefined {
+  const raw = sql
+    .exec<{ value: string }>('SELECT value FROM metadata WHERE key=?', MAP_GROUPS_META_KEY)
+    .toArray()[0]?.value
+  if (!raw) return undefined
+  try {
+    return normalizeMapGroups(JSON.parse(raw), maps)
+  } catch {
+    return undefined
+  }
 }
 const meta = (map: MindMap) => {
   const { nodes: _nodes, history: _history, ...value } = map
@@ -167,6 +190,15 @@ export function persistState(
         JSON.stringify(value),
       ),
   )
+  if (!equal(before.space.mapGroups ?? null, after.space.mapGroups ?? null)) {
+    if (after.space.mapGroups)
+      sql.exec(
+        'INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+        MAP_GROUPS_META_KEY,
+        JSON.stringify(after.space.mapGroups),
+      )
+    else sql.exec('DELETE FROM metadata WHERE key=?', MAP_GROUPS_META_KEY)
+  }
   sync(
     before.versions,
     after.versions,

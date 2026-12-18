@@ -8,6 +8,7 @@ import {
   summaryAnchorIds,
 } from './annotations'
 import { assertName, children, makeNode, subtree, validateSpace } from './model'
+import { removeMapGroupAssignment } from './map-groups'
 import {
   assert,
   clone,
@@ -354,6 +355,7 @@ export function execute(
       assert(map.deletedAt !== null, '请先将脑图移至回收站')
       delete next.maps[mapId]
       delete next.tabs[mapId]
+      removeMapGroupAssignment(next, mapId)
       return { space: next }
     case 'restore': {
       const target = clone(map.history.find((item) => item.id === command.versionId))
@@ -400,6 +402,7 @@ export function maintenance(space: Space, ctx: Context, leave = false): Space {
     if (map.deletedAt !== null && ctx.now - map.deletedAt >= 30 * 86400000) {
       delete next.maps[map.id]
       delete next.tabs[map.id]
+      removeMapGroupAssignment(next, map.id)
     } else if (
       map.deletedAt === null &&
       map.historyDirtySince !== null &&

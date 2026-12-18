@@ -1,4 +1,5 @@
 import { summaryAnchorIds } from './annotations'
+import { validateMapGroups } from './map-groups'
 import {
   assert,
   clone,
@@ -7,6 +8,7 @@ import {
   MARKERS,
   NODE_FONTS,
   own,
+  SPACE_SCOPE,
   safeId,
   type Context,
   type MapContent,
@@ -59,7 +61,7 @@ export function subtree(map: MapContent, id: string): string[] {
   return result
 }
 export function validateMap(map: MapContent) {
-  assert(map && safeId(map.id) && safeId(map.rootId), '脑图标识不合法')
+  assert(map && safeId(map.id) && map.id !== SPACE_SCOPE && safeId(map.rootId), '脑图标识不合法')
   assert(
     typeof map.title === 'string' && nameKey(map.title) && map.title.length <= LIMITS.text,
     '脑图名称不合法',
@@ -260,6 +262,7 @@ export function validateSpace(space: Space, options: { history?: boolean } = {})
         Number.isFinite(tab.order),
       '标签数据不合法',
     )
+  validateMapGroups(space.mapGroups, space.maps)
 }
 export function makeNode(id: string, parentId: string | null, text: string, order = 0): MindNode {
   return {

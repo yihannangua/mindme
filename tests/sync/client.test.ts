@@ -3,6 +3,7 @@ import { SyncClient } from '../../src/sync/client'
 import type { AppStore } from '../../src/app/store'
 import type { Operation } from '../../src/domain/types'
 import { emptySpace } from '../../src/domain/types'
+import { addMapGroup, moveMapToGroup } from '../../src/domain/map-groups'
 import { edit, first, operation, seed } from '../helpers'
 class SocketStub {
   readyState = 1
@@ -83,6 +84,25 @@ describe('同步客户端错误与重试', () => {
     expect(store.acknowledge).not.toHaveBeenCalled()
     expect(state.outbox[0].state).toBe('pending')
     expect(notify).toHaveBeenLastCalledWith('error', expect.stringContaining('修改保留在本机'))
+    client.stop()
+  })
+  it('旧服务端不支持分组同步时保留队列，不发送同步请求', async () => {
+    const { client, state, store, notify } = fixture()
+    const before = seed(),
+      map = first(before)
+    const after = moveMapToGroup(addMapGroup(before, '工作', 'group-a'), map.id, 'group-a')
+    state.space = after
+    state.outbox = [operation(before, after)]
+    const fetch = vi.fn(async () => Response.json({ ok: true, version: '1.0.1' }))
+    vi.stubGlobal('fetch', fetch)
+    client.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetch).toHaveBeenCalledOnce()
+    expect(fetch.mock.calls[0][0]).toBe('/api/health')
+    expect(store.outboxState).not.toHaveBeenCalled()
+    expect(store.acknowledge).not.toHaveBeenCalled()
+    expect(state.outbox[0].state).toBe('pending')
+    expect(notify).toHaveBeenLastCalledWith('error', expect.stringContaining('分组同步'))
     client.stop()
   })
   it('能力检查后服务回滚并拒绝样式时，重置操作 ID 并保留待同步内容', async () => {
