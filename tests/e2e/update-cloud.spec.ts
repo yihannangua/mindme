@@ -139,3 +139,137 @@ test('当前版本与 GitHub 最新版本相同时不显示更新提示', async 
   await expect(page.getByText('本地已保存', { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: /发现新版本/ })).toHaveCount(0)
 })
+
+test('账号与同步弹窗显示当前和最新版本，可手动检测并查看更新方式', async ({ page }) => {
+  let requests = 0
+  await page.route(RELEASE_API, (route) => {
+    requests += 1
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(latestRelease),
+    })
+  })
+  await page.goto('/')
+  await expect(page.getByText('本地已保存', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '账号与同步', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByRole('heading', { name: '版本更新', exact: true })).toBeVisible()
+  await expect(dialog.getByText('v1.0.2', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('发现新版本 v1.0.3', { exact: true })).toBeVisible()
+  await expect(dialog.getByRole('button', { name: '查看更新方式', exact: true })).toBeVisible()
+  const detect = dialog.getByRole('button', { name: '检测新版本', exact: true })
+  await expect(detect).toBeEnabled()
+  const before = requests
+  await detect.click()
+  await expect.poll(() => requests).toBeGreaterThan(before)
+  await expect(dialog.getByText('发现新版本 v1.0.3', { exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: '查看更新方式', exact: true }).click()
+  await expect(
+    page.getByRole('dialog').getByRole('heading', { name: '发现新版本 v1.0.3', exact: true }),
+  ).toBeVisible()
+})
+
+test('手动检测会绕过新鲜缓存立即探测，并在发现新版本后显示顶部提示', async ({ page }) => {
+  let requests = 0
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      'mindme.update.v1',
+      JSON.stringify({
+        repository: 'yihannangua/mindme',
+        release: {
+          repository: 'yihannangua/mindme',
+          version: '1.0.2',
+          tag: 'v1.0.2',
+          url: 'https://github.com/yihannangua/mindme/releases/tag/v1.0.2',
+        },
+        checkedAt: Date.now(),
+      }),
+    )
+  })
+  await page.route(RELEASE_API, (route) => {
+    requests += 1
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(latestRelease),
+    })
+  })
+  await page.goto('/')
+  await expect(page.getByText('本地已保存', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '账号与同步', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByText('已是最新版本 v1.0.2', { exact: true })).toBeVisible()
+  expect(requests).toBe(0)
+  await dialog.getByRole('button', { name: '检测新版本', exact: true }).click()
+  await expect.poll(() => requests).toBe(1)
+  await expect(dialog.getByText('发现新版本 v1.0.3', { exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(
+    page.getByRole('button', { name: '发现新版本 v1.0.3，查看更新方式', exact: true }),
+  ).toBeVisible()
+})
+
+test('关闭自动检测后刷新不自动请求，设置持久化且手动检测仍可用', async ({ page }) => {
+  let requests = 0
+  await page.route(RELEASE_API, (route) => {
+    requests += 1
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(latestRelease),
+    })
+  })
+  await page.goto('/')
+  await expect(page.getByText('本地已保存', { exact: true })).toBeVisible()
+  await expect.poll(() => requests).toBeGreaterThan(0)
+  await page.getByRole('button', { name: '账号与同步', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  const toggle = dialog.getByRole('switch', { name: '自动检测新版本' })
+  await expect(toggle).toBeChecked()
+  await toggle.click()
+  await expect(toggle).not.toBeChecked()
+  await expect
+    .poll(() => page.evaluate(() => localStorage.getItem('mindme.update.settings.v1')))
+    .toContain('"autoCheck":false')
+  await page.evaluate(() => localStorage.removeItem('mindme.update.v1'))
+  await page.reload()
+  await expect(page.getByText('本地已保存', { exact: true })).toBeVisible()
+  const before = requests
+  await page.waitForTimeout(400)
+  expect(requests).toBe(before)
+  await page.getByRole('button', { name: '账号与同步', exact: true }).click()
+  const reloaded = page.getByRole('dialog')
+  await expect(reloaded.getByRole('switch', { name: '自动检测新版本' })).not.toBeChecked()
+  await expect(reloaded.getByText('尚未检测', { exact: true })).toBeVisible()
+  await reloaded.getByRole('button', { name: '检测新版本', exact: true }).click()
+  await expect.poll(() => requests).toBe(before + 1)
+  await expect(reloaded.getByText('发现新版本 v1.0.3', { exact: true })).toBeVisible()
+  await reloaded.getByRole('switch', { name: '自动检测新版本' }).check()
+  await expect
+    .poll(() => page.evaluate(() => localStorage.getItem('mindme.update.settings.v1')))
+    .toContain('"autoCheck":true')
+})
+
+test('手动检测失败时显示明确反馈，自动失败不弹顶部提示', async ({ page }) => {
+  let requests = 0
+  await page.route(RELEASE_API, (route) => {
+    requests += 1
+    return route.fulfill({
+      status: 503,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: 'temporarily unavailable' }),
+    })
+  })
+  await page.goto('/')
+  await expect(page.getByText('本地已保存', { exact: true })).toBeVisible()
+  await expect.poll(() => requests).toBeGreaterThan(0)
+  await expect(page.getByRole('button', { name: /发现新版本/ })).toHaveCount(0)
+  await page.getByRole('button', { name: '账号与同步', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  const detect = dialog.getByRole('button', { name: '检测新版本', exact: true })
+  await expect(detect).toBeEnabled()
+  await detect.click()
+  await expect(dialog.getByText('检测失败', { exact: true })).toBeVisible()
+  await expect(dialog.getByRole('alert')).toContainText('503')
+})
