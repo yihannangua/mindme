@@ -13,6 +13,28 @@ import { operation, ctx } from '../helpers'
 const secret = 'agent-proposal-secret-longer-than-thirty-two-chars'
 const cleanup: (() => Promise<unknown>)[] = []
 
+interface ListedProposal {
+  id: string
+  items: {
+    kind: 'add' | 'text'
+    nodeId?: string
+    parentId?: string
+    after: string
+  }[]
+}
+
+async function listedProposal(
+  request: (path: string, init?: RequestInit) => Promise<Response>,
+  cookie: string,
+  id: string,
+) {
+  const response = await request('/api/agent/proposals', { headers: { cookie } })
+  const body = (await response.json()) as { proposals: ListedProposal[] }
+  const proposal = body.proposals.find((candidate) => candidate.id === id)
+  if (!proposal) throw new Error('未找到待确认提案')
+  return proposal
+}
+
 function responseCookies(response: Response) {
   const headers = response.headers as Headers & { getSetCookie?: () => string[] }
   return (
@@ -259,7 +281,7 @@ describe('外部 Agent 确认后写入提案', () => {
   })
 
   it('同批新增多个同级子节点按提交顺序分配递增 order', async () => {
-    const { app, maps, connect, propose, post } = await fixture()
+    const { app, maps, connect, propose, post, request } = await fixture()
     const created = await connect({ mapIds: [maps.mapId], allowWrite: true })
     const names = ['第一', '第二', '第三']
     const proposed = await propose(created.body.credential as string, {
@@ -274,6 +296,9 @@ describe('外部 Agent 确认后写入提案', () => {
     })
     expect(proposed.status).toBe(201)
     const { proposalId } = (await proposed.json()) as { proposalId: string }
+    const proposal = await listedProposal(request, created.auth.cookie, proposalId)
+    expect(proposal.items.map((item) => item.after)).toEqual(names)
+
     const applied = await post(
       `/api/agent/proposals/${proposalId}/decision`,
       { decision: 'apply' },
@@ -281,15 +306,313 @@ describe('外部 Agent 确认后写入提案', () => {
     )
     expect(applied.status).toBe(200)
     const map = loadState(app.database.sql).space.maps[maps.mapId]
-    expect(
-      Object.values(map.nodes)
-        .filter((node) => names.includes(node.text))
-        .sort((a, b) => a.order - b.order)
-        .map((node) => [node.text, node.order]),
-    ).toEqual([
+    const added = Object.values(map.nodes)
+      .filter((node) => names.includes(node.text))
+      .sort((a, b) => a.order - b.order)
+    expect(added.map((node) => [node.text, node.order])).toEqual([
       ['第一', 2],
       ['第二', 3],
       ['第三', 4],
+    ])
+    expect(added.map((node) => node.id).sort()).toEqual(
+      proposal.items.map((item) => item.nodeId!).sort(),
+    )
+  })
+
+  it('add_tree 一次提交整棵树，一次确认后按层级与数组顺序应用', async () => {
+    const { app, maps, connect, propose, post, request } = await fixture()
+    const created = await connect({ mapIds: [maps.mapId], allowWrite: true })
+    const proposed = await propose(created.body.credential as string, {
+      apiVersion: 1,
+      requestId: 'req-prop-tree-1',
+      action: 'mindme_propose_changes',
+      params: {
+        mapId: maps.mapId,
+        summary: '新增一整章大纲',
+        ops: [
+          {
+            type: 'add_tree',
+            parentId: maps.rootId,
+            nodes: [
+              {
+                text: '第一章',
+                children: [{ text: '背景' }, { text: '目标', children: [{ text: '指标' }] }],
+              },
+              { text: '第二章' },
+            ],
+          },
+        ],
+      },
+    })
+    expect(proposed.status).toBe(201)
+    const { proposalId } = (await proposed.json()) as { proposalId: string }
+    const proposal = await listedProposal(request, created.auth.cookie, proposalId)
+    expect(proposal.items.map((item) => item.after)).toEqual([
+      '第一章',
+      '背景',
+      '目标',
+      '指标',
+      '第二章',
+    ])
+    const nodeId = (text: string) => proposal.items.find((item) => item.after === text)?.nodeId
+    expect(nodeId('背景')).toBeTruthy()
+    expect(proposal.items.find((item) => item.after === '背景')?.parentId).toBe(nodeId('第一章'))
+    expect(proposal.items.find((item) => item.after === '指标')?.parentId).toBe(nodeId('目标'))
+    expect(new Set(proposal.items.map((item) => item.nodeId)).size).toBe(5)
+
+    const applied = await post(
+      `/api/agent/proposals/${proposalId}/decision`,
+      { decision: 'apply' },
+      created.auth,
+    )
+    expect(applied.status).toBe(200)
+    const map = loadState(app.database.sql).space.maps[maps.mapId]
+    const childTexts = (parentId: string) =>
+      Object.values(map.nodes)
+        .filter((node) => node.parentId === parentId)
+        .sort((a, b) => a.order - b.order)
+        .map((node) => node.text)
+    expect(childTexts(maps.rootId)).toEqual(['原始文字', '第一章', '第二章'])
+    expect(childTexts(nodeId('第一章')!)).toEqual(['背景', '目标'])
+    expect(childTexts(nodeId('目标')!)).toEqual(['指标'])
+    expect(map.nodes[nodeId('第一章')!]?.parentId).toBe(maps.rootId)
+  })
+
+  it('审批页回传展开后的 ops 可改文字并级联取消分支，缺父引用会被拒绝', async () => {
+    const { app, maps, connect, propose, post, request } = await fixture()
+    const created = await connect({ mapIds: [maps.mapId], allowWrite: true })
+    const proposed = await propose(created.body.credential as string, {
+      apiVersion: 1,
+      requestId: 'req-prop-tree-edit-1',
+      action: 'mindme_propose_changes',
+      params: {
+        mapId: maps.mapId,
+        summary: '大纲草稿',
+        ops: [
+          {
+            type: 'add_tree',
+            parentId: maps.rootId,
+            nodes: [
+              {
+                text: '第一章',
+                children: [{ text: '背景' }, { text: '目标', children: [{ text: '指标' }] }],
+              },
+              { text: '第二章' },
+            ],
+          },
+        ],
+      },
+    })
+    expect(proposed.status).toBe(201)
+    const { proposalId } = (await proposed.json()) as { proposalId: string }
+    const proposal = await listedProposal(request, created.auth.cookie, proposalId)
+    const toOps = (skip: Set<string>, edits: Record<string, string>) =>
+      proposal.items.flatMap((item) => {
+        if (item.kind !== 'add' || skip.has(item.after)) return []
+        return [
+          {
+            type: 'add' as const,
+            nodeId: item.nodeId,
+            parentId: item.parentId,
+            text: edits[item.after] ?? item.after,
+          },
+        ]
+      })
+
+    const orphan = await post(
+      `/api/agent/proposals/${proposalId}/decision`,
+      { decision: 'apply', ops: toOps(new Set(['目标']), {}) },
+      created.auth,
+    )
+    expect(orphan.status).toBe(400)
+    const stillPending = await listedProposal(request, created.auth.cookie, proposalId)
+    expect(stillPending.items).toHaveLength(5)
+
+    const applied = await post(
+      `/api/agent/proposals/${proposalId}/decision`,
+      {
+        decision: 'apply',
+        ops: toOps(new Set(['目标', '指标']), { 背景: '背景（已改）', 第一章: '第一章（已改）' }),
+      },
+      created.auth,
+    )
+    expect(applied.status).toBe(200)
+    const map = loadState(app.database.sql).space.maps[maps.mapId]
+    const first = proposal.items.find((item) => item.after === '第一章')!
+    expect(map.nodes[first.nodeId!].text).toBe('第一章（已改）')
+    expect(map.nodes[first.nodeId!].parentId).toBe(maps.rootId)
+    const remains = Object.values(map.nodes).filter((node) =>
+      ['第一章（已改）', '背景（已改）', '第二章'].includes(node.text),
+    )
+    expect(remains).toHaveLength(3)
+    expect(Object.values(map.nodes).some((node) => node.text === '目标')).toBe(false)
+    expect(Object.values(map.nodes).some((node) => node.text === '指标')).toBe(false)
+    expect(
+      Object.values(map.nodes)
+        .filter((node) => node.parentId === first.nodeId)
+        .map((node) => [node.text, node.order]),
+    ).toEqual([['背景（已改）', 1]])
+  })
+
+  it('审批页回传的展开 ops 可超过 100 项并保持 120 个新节点的顺序', async () => {
+    const { app, maps, connect, propose, post, request } = await fixture()
+    const created = await connect({ mapIds: [maps.mapId], allowWrite: true })
+    const names = Array.from({ length: 120 }, (_, index) => `批量-${index}`)
+    const proposed = await propose(created.body.credential as string, {
+      apiVersion: 1,
+      requestId: 'req-prop-tree-large-1',
+      action: 'mindme_propose_changes',
+      params: {
+        mapId: maps.mapId,
+        summary: '新增 120 个子节点',
+        ops: [{ type: 'add_tree', parentId: maps.rootId, nodes: names.map((text) => ({ text })) }],
+      },
+    })
+    expect(proposed.status).toBe(201)
+    const { proposalId } = (await proposed.json()) as { proposalId: string }
+    const proposal = await listedProposal(request, created.auth.cookie, proposalId)
+    expect(proposal.items).toHaveLength(120)
+    const ops = proposal.items.map((item) => ({
+      type: 'add',
+      nodeId: item.nodeId,
+      parentId: item.parentId,
+      text: item.after,
+    }))
+    const applied = await post(
+      `/api/agent/proposals/${proposalId}/decision`,
+      { decision: 'apply', ops },
+      created.auth,
+    )
+    expect(applied.status).toBe(200)
+    const map = loadState(app.database.sql).space.maps[maps.mapId]
+    expect(
+      Object.values(map.nodes)
+        .filter((node) => node.parentId === maps.rootId && node.text.startsWith('批量-'))
+        .sort((a, b) => a.order - b.order)
+        .map((node) => [node.text, node.order]),
+    ).toEqual(names.map((text, index) => [text, index + 2]))
+  })
+
+  it('拒绝空树、未知或前向父引用、重复新节点 id、过深树与超限树', async () => {
+    const { maps, connect, propose } = await fixture()
+    const created = await connect({ mapIds: [maps.mapId], allowWrite: true })
+    const credential = created.body.credential as string
+    const submit = (requestId: string, ops: unknown[]) =>
+      propose(credential, {
+        apiVersion: 1,
+        requestId,
+        action: 'mindme_propose_changes',
+        params: { mapId: maps.mapId, summary: '树校验', ops },
+      })
+
+    expect(
+      (
+        await submit('req-tree-invalid-empty', [
+          { type: 'add_tree', parentId: maps.rootId, nodes: [] },
+        ])
+      ).status,
+    ).toBe(400)
+    expect(
+      (
+        await submit('req-tree-invalid-forward', [
+          { type: 'add', nodeId: 'new-child-x', parentId: 'new-parent-x', text: '子' },
+          { type: 'add', nodeId: 'new-parent-x', parentId: maps.rootId, text: '父' },
+        ])
+      ).status,
+    ).toBe(404)
+    expect(
+      (
+        await submit('req-tree-invalid-duplicate', [
+          { type: 'add', nodeId: 'same-new-id', parentId: maps.rootId, text: '甲' },
+          { type: 'add', nodeId: 'same-new-id', parentId: maps.rootId, text: '乙' },
+        ])
+      ).status,
+    ).toBe(400)
+    expect(
+      (
+        await submit('req-tree-invalid-many', [
+          {
+            type: 'add_tree',
+            parentId: maps.rootId,
+            nodes: Array.from({ length: 501 }, (_, index) => ({ text: `超限-${index}` })),
+          },
+        ])
+      ).status,
+    ).toBe(413)
+    let deep: { text: string; children?: unknown[] } = { text: '叶' }
+    for (let index = 0; index < 32; index++) deep = { text: `层-${index}`, children: [deep] }
+    expect(
+      (
+        await submit('req-tree-invalid-deep', [
+          { type: 'add_tree', parentId: maps.rootId, nodes: [deep] },
+        ])
+      ).status,
+    ).toBe(413)
+    expect(
+      (
+        await submit('req-tree-max', [
+          {
+            type: 'add_tree',
+            parentId: maps.rootId,
+            nodes: Array.from({ length: 500 }, (_, index) => ({ text: `上限-${index}` })),
+          },
+        ])
+      ).status,
+    ).toBe(201)
+  })
+
+  it('旧版没有 nodeId 的待确认新增提案仍可审批应用', async () => {
+    const { app, maps, connect, propose, post, request } = await fixture()
+    const created = await connect({ mapIds: [maps.mapId], allowWrite: true })
+    const proposed = await propose(created.body.credential as string, {
+      apiVersion: 1,
+      requestId: 'req-prop-legacy-1',
+      action: 'mindme_propose_changes',
+      params: {
+        mapId: maps.mapId,
+        summary: '旧格式提案',
+        ops: [
+          { type: 'add', parentId: maps.rootId, text: '旧甲' },
+          { type: 'add', parentId: maps.rootId, text: '旧乙' },
+        ],
+      },
+    })
+    expect(proposed.status).toBe(201)
+    const { proposalId } = (await proposed.json()) as { proposalId: string }
+    const row = app.database.sql
+      .exec<{ ops: string }>('SELECT ops FROM agent_proposals WHERE id=?', proposalId)
+      .toArray()[0]
+    const legacy = (JSON.parse(row.ops) as Record<string, unknown>[]).map((op) => {
+      const { nodeId: _nodeId, ...rest } = op
+      return rest
+    })
+    app.database.sql.exec(
+      'UPDATE agent_proposals SET ops=? WHERE id=?',
+      JSON.stringify(legacy),
+      proposalId,
+    )
+    const proposal = await listedProposal(request, created.auth.cookie, proposalId)
+    expect(proposal.items.every((item) => item.nodeId === undefined)).toBe(true)
+    const ops = proposal.items.map((item) => ({
+      type: 'add',
+      parentId: item.parentId,
+      text: item.after,
+    }))
+    const applied = await post(
+      `/api/agent/proposals/${proposalId}/decision`,
+      { decision: 'apply', ops },
+      created.auth,
+    )
+    expect(applied.status).toBe(200)
+    const map = loadState(app.database.sql).space.maps[maps.mapId]
+    expect(
+      Object.values(map.nodes)
+        .filter((node) => node.text === '旧甲' || node.text === '旧乙')
+        .sort((a, b) => a.order - b.order)
+        .map((node) => [node.text, node.order]),
+    ).toEqual([
+      ['旧甲', 2],
+      ['旧乙', 3],
     ])
   })
 })

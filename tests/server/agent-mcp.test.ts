@@ -177,6 +177,8 @@ describe('MCP stdio 薄适配器', () => {
       'mindme_propose_changes',
       'mindme_search_nodes',
     ])
+    const proposeTool = tools.find((tool) => tool.name === 'mindme_propose_changes')
+    expect(JSON.stringify(proposeTool?.inputSchema)).toContain('add_tree')
 
     const listResult = await client.callTool({ name: 'mindme_list_maps', arguments: {} })
     const list = JSON.parse(textOf(listResult))
