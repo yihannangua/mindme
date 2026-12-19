@@ -522,3 +522,113 @@ test('外部 Agent 连接默认开启并从侧栏打开授权界面', async ({ b
     await context.close()
   }
 })
+
+test('外部 Agent 一次新增整棵树，在审批页级联取消分支后应用', async ({ browser }) => {
+  const context = await browser.newContext()
+  try {
+    const session = await login(context)
+    const headers = { origin: base, 'X-CSRF-Token': session.csrf }
+    const sync = (since: number, operations: unknown[]) =>
+      context.request.post(`${base}/api/sync`, {
+        headers,
+        data: { schemaVersion: 1, since, operations },
+      })
+    const initial = await (await sync(0, [])).json()
+    const { createMap } = await import('../../src/domain/model')
+    const { diffSpace } = await import('../../src/domain/operations')
+    const now = Date.now()
+    const mapName = `树提案-${now}`
+    const space = createMap(initial.space, mapName, { now, id: () => crypto.randomUUID() })
+    const mapId = Object.keys(space.maps).find((id) => !initial.space.maps[id])!
+    const created = await sync(initial.seq, [
+      {
+        schemaVersion: 1,
+        opId: crypto.randomUUID(),
+        stamp: { deviceId: crypto.randomUUID(), deviceSeq: 1, at: now, uncertainty: 0 },
+        baseRevision: initial.seq,
+        state: 'pending',
+        attempts: 0,
+        changes: diffSpace(initial.space, space),
+      },
+    ])
+    expect(created.status()).toBe(200)
+
+    const connection = await context.request.post(`${base}/api/agent/connections`, {
+      headers,
+      data: {
+        name: 'E2E 树提案',
+        clientType: 'other',
+        scopeMode: 'specific',
+        mapIds: [mapId],
+        confirmMode: 'direct',
+        expiresInDays: null,
+        acknowledgeExternal: true,
+        allowWrite: true,
+      },
+    })
+    expect(connection.status()).toBe(201)
+    const { credential } = (await connection.json()) as { credential: string }
+    const proposed = await context.request.post(`${base}/api/agent/propose`, {
+      headers: { authorization: `Bearer ${credential}` },
+      data: {
+        apiVersion: 1,
+        requestId: `req-e2e-tree-${now}`,
+        action: 'mindme_propose_changes',
+        params: {
+          mapId,
+          summary: '一次新增一整棵大纲树',
+          ops: [
+            {
+              type: 'add_tree',
+              parentId: space.maps[mapId].rootId,
+              nodes: [
+                {
+                  text: '第一章',
+                  children: [{ text: '背景' }, { text: '目标', children: [{ text: '指标' }] }],
+                },
+                { text: '第二章' },
+              ],
+            },
+          ],
+        },
+      },
+    })
+    expect(proposed.status()).toBe(201)
+
+    const page = await context.newPage()
+    await page.goto(base)
+    await page.getByRole('navigation').getByRole('button', { name: mapName, exact: true }).click()
+    await expect(page.getByRole('button', { name: `节点 ${mapName}`, exact: true })).toBeVisible({
+      timeout: 20000,
+    })
+    await page.getByRole('button', { name: 'Agent 连接', exact: true }).click()
+    await expect(page.getByRole('heading', { name: '待确认提案（1）', exact: true })).toBeVisible({
+      timeout: 20000,
+    })
+    const items = page.locator('.agent-proposal-items > li')
+    await expect(items).toHaveCount(5)
+    await expect(items.nth(2).locator('textarea')).toHaveValue('目标')
+    await expect(items.nth(3).locator('textarea')).toHaveValue('指标')
+    await expect(items.nth(2)).toHaveCSS('margin-left', '16px')
+    await expect(items.nth(3)).toHaveCSS('margin-left', '32px')
+
+    await items.nth(2).getByRole('checkbox').uncheck()
+    await expect(items.nth(2).getByRole('checkbox')).not.toBeChecked()
+    await expect(items.nth(3).getByRole('checkbox')).not.toBeChecked()
+    await expect(items.nth(0).getByRole('checkbox')).toBeChecked()
+    await page.getByRole('button', { name: '应用提案', exact: true }).click()
+    await expect(page.getByRole('heading', { name: '待确认提案（0）', exact: true })).toBeVisible({
+      timeout: 20000,
+    })
+    await page.getByRole('button', { name: '关闭对话框' }).click()
+    await expect(page.getByRole('button', { name: '节点 第一章', exact: true })).toBeVisible({
+      timeout: 20000,
+    })
+    await expect(page.getByRole('button', { name: '节点 背景', exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: '节点 第二章', exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: '节点 目标', exact: true })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: '节点 指标', exact: true })).toHaveCount(0)
+  } finally {
+    await context.close()
+  }
+})

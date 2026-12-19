@@ -681,6 +681,7 @@ export class AgentService {
             }
           : {
               kind: 'add' as const,
+              nodeId: op.nodeId,
               parentId: op.parentId,
               path: op.path,
               after: op.text,
@@ -720,7 +721,10 @@ export class AgentService {
       // 只有用户改写内容时才重新校验并生成新快照。
       let ops = existing.ops
       if (body.decision === 'apply' && body.ops !== undefined) {
-        const edited = normalizeOps(state, existing.mapId, body.ops).ops
+        // 审批页回传的是展开后的逐节点操作，数量按新增节点预算单独放宽。
+        const edited = normalizeOps(state, existing.mapId, body.ops, {
+          maxOps: PROPOSAL_LIMITS.newNodes + PROPOSAL_LIMITS.ops,
+        }).ops
         ops = edited.map((op) => {
           if (op.type === 'text') {
             const stored = existing.ops.find(
@@ -728,9 +732,16 @@ export class AgentService {
             )
             return stored && stored.type === 'text' ? { ...op, before: stored.before } : op
           }
-          const stored = existing.ops.find(
-            (candidate) => candidate.type === 'add' && candidate.parentId === op.parentId,
-          )
+          const stored =
+            existing.ops.find(
+              (candidate) =>
+                candidate.type === 'add' &&
+                candidate.nodeId !== undefined &&
+                candidate.nodeId === op.nodeId,
+            ) ??
+            existing.ops.find(
+              (candidate) => candidate.type === 'add' && candidate.parentId === op.parentId,
+            )
           return stored && stored.type === 'add' ? { ...op, parentText: stored.parentText } : op
         })
       }

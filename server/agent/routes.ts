@@ -2,7 +2,8 @@ import { json, readJson } from '../../workers/api/http'
 import type { Session } from '../../workers/auth/session'
 import type { AgentService, AgentHttpResult } from './service'
 
-const MAX_BODY = 64 * 1024
+/** 树形提案展开后最多 500 个新增节点，审批页回传 ops 也需要更大的请求体。 */
+const MAX_BODY = 256 * 1024
 const idPattern = /^[a-zA-Z0-9_-]{1,100}$/
 
 const response = (result: AgentHttpResult) => json(result.body, result.status, result.headers)

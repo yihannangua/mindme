@@ -1,5 +1,6 @@
 import { makeNode } from '../../src/domain/model'
 import {
+  LIMITS,
   safeId,
   type Change,
   type MapContent,
@@ -14,6 +15,8 @@ import type { AgentProposalRecord } from './store'
 /** 提案只允许新增节点与修改文字；删除、移动和层级重组不在范围内。 */
 export const PROPOSAL_LIMITS = {
   ops: 100,
+  newNodes: 500,
+  treeDepth: 32,
   text: 2000,
   summary: 200,
   ttlMs: 24 * 3600 * 1000,
@@ -39,6 +42,8 @@ export interface NodePathEntry {
 
 export interface AddProposalOp {
   type: 'add'
+  /** 应用时创建的新节点标识；旧提案没有该字段，应用时再生成。 */
+  nodeId?: string
   parentId: string
   text: string
   /** 创建提案时的父节点文字，用于判断必要上下文是否变化。 */
@@ -100,40 +105,110 @@ export function normalizeOps(
   state: ServerState,
   mapId: string,
   raw: unknown,
+  options: { maxOps?: number } = {},
 ): { map: MindMap; ops: ProposalOp[] } {
-  if (!Array.isArray(raw) || raw.length < 1 || raw.length > PROPOSAL_LIMITS.ops)
-    invalid(`提案需包含 1–${PROPOSAL_LIMITS.ops} 项操作`)
+  const maxOps = options.maxOps ?? PROPOSAL_LIMITS.ops
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > maxOps)
+    invalid(`提案需包含 1–${maxOps} 项操作`)
   const map = state.space.maps[mapId]
   if (!map || map.deletedAt !== null) throw new ProposalError('not_found', '目标脑图不存在或不可见')
-  const seen = new Set<string>()
+  const seenText = new Set<string>()
   const ops: ProposalOp[] = []
+  /** 本提案新增的节点（含完整路径），供后续新增项引用为父节点。 */
+  const fresh = new Map<string, { path: NodePathEntry[]; text: string }>()
+  let newNodeCount = 0
+
+  const resolveParent = (parentId: unknown) => {
+    if (!safeId(parentId)) invalid('父节点标识不合法')
+    const existing = map.nodes[parentId]
+    if (existing) {
+      return { id: existing.id, text: existing.text, path: nodePath(map, existing.id) }
+    }
+    const pending = fresh.get(parentId)
+    if (pending) return { id: parentId, text: pending.text, path: pending.path }
+    throw new ProposalError('not_found', '目标父节点不存在或不可见')
+  }
+
+  const allocateNodeId = (requested: unknown) => {
+    if (requested !== undefined) {
+      if (!safeId(requested)) invalid('新节点标识不合法')
+      if (Object.hasOwn(map.nodes, requested) || fresh.has(requested))
+        invalid('提案包含重复的新节点标识')
+      return requested
+    }
+    let id = crypto.randomUUID()
+    while (Object.hasOwn(map.nodes, id) || fresh.has(id)) id = crypto.randomUUID()
+    return id
+  }
+
+  const appendAdd = (
+    parent: { id: string; text: string; path: NodePathEntry[] },
+    text: string,
+    requestedId?: unknown,
+  ) => {
+    newNodeCount++
+    if (newNodeCount > PROPOSAL_LIMITS.newNodes)
+      throw new ProposalError('too_large', `单份提案最多新增 ${PROPOSAL_LIMITS.newNodes} 个节点`)
+    const nodeId = allocateNodeId(requestedId)
+    const path = [...parent.path, { id: nodeId, text }]
+    fresh.set(nodeId, { path, text })
+    ops.push({
+      type: 'add',
+      nodeId,
+      parentId: parent.id,
+      text,
+      parentText: parent.text,
+      path: parent.path,
+    })
+    return { id: nodeId, text, path }
+  }
+
+  const appendTree = (
+    parent: { id: string; text: string; path: NodePathEntry[] },
+    nodes: unknown,
+    depth = 1,
+  ) => {
+    if (!Array.isArray(nodes) || nodes.length === 0) invalid('add_tree 需包含至少一个节点')
+    for (const rawNode of nodes) {
+      if (!plainObject(rawNode)) invalid('树节点格式不合法')
+      for (const key of Object.keys(rawNode))
+        if (!['text', 'children'].includes(key)) invalid('树节点包含未知字段')
+      if (depth > PROPOSAL_LIMITS.treeDepth)
+        throw new ProposalError('too_large', `新增树最多 ${PROPOSAL_LIMITS.treeDepth} 层`)
+      const text = cleanText(rawNode.text, '节点文字')
+      const added = appendAdd(parent, text)
+      if (rawNode.children !== undefined) {
+        if (!Array.isArray(rawNode.children)) invalid('树节点的 children 必须是数组')
+        if (rawNode.children.length) appendTree(added, rawNode.children, depth + 1)
+      }
+    }
+  }
+
   for (const item of raw) {
     if (!plainObject(item)) invalid('提案操作格式不合法')
-    for (const key of Object.keys(item))
-      if (!['type', 'parentId', 'nodeId', 'text'].includes(key)) invalid('提案操作包含未知字段')
-    const text = cleanText(item.text, '节点文字')
     if (item.type === 'add') {
-      if (!safeId(item.parentId)) invalid('父节点标识不合法')
-      const parent = map.nodes[item.parentId]
-      if (!parent) throw new ProposalError('not_found', '目标父节点不存在或不可见')
-      if (seen.has(`add:${item.parentId}:${text}`)) invalid('提案包含重复的新增节点')
-      seen.add(`add:${item.parentId}:${text}`)
-      ops.push({
-        type: 'add',
-        parentId: parent.id,
-        text,
-        parentText: parent.text,
-        path: nodePath(map, parent.id),
-      })
+      for (const key of Object.keys(item))
+        if (!['type', 'parentId', 'nodeId', 'text'].includes(key)) invalid('提案操作包含未知字段')
+      const text = cleanText(item.text, '节点文字')
+      appendAdd(resolveParent(item.parentId), text, item.nodeId)
+      continue
+    }
+    if (item.type === 'add_tree') {
+      for (const key of Object.keys(item))
+        if (!['type', 'parentId', 'nodes'].includes(key)) invalid('提案操作包含未知字段')
+      appendTree(resolveParent(item.parentId), item.nodes)
       continue
     }
     if (item.type !== 'text') invalid('只允许新增节点或修改文字')
+    for (const key of Object.keys(item))
+      if (!['type', 'nodeId', 'text'].includes(key)) invalid('提案操作包含未知字段')
+    const text = cleanText(item.text, '节点文字')
     if (!safeId(item.nodeId)) invalid('节点标识不合法')
     const node = map.nodes[item.nodeId]
     if (!node) throw new ProposalError('not_found', '目标节点不存在或不可见')
-    if (seen.has(`text:${node.id}`)) invalid('同一节点不能在提案中重复修改')
+    if (seenText.has(node.id)) invalid('同一节点不能在提案中重复修改')
     if (node.text.trim() === text) invalid('修改后的文字与原文字相同')
-    seen.add(`text:${node.id}`)
+    seenText.add(node.id)
     ops.push({
       type: 'text',
       nodeId: node.id,
@@ -145,17 +220,6 @@ export function normalizeOps(
   return { map, ops }
 }
 
-const beforeOf = (proposal: AgentProposalRecord, op: ProposalOp) => {
-  const stored = proposal.ops.find((candidate) =>
-    op.type === 'text'
-      ? candidate.type === 'text' && candidate.nodeId === op.nodeId
-      : candidate.type === 'add' &&
-        candidate.parentId === op.parentId &&
-        candidate.text === op.text,
-  )
-  return stored
-}
-
 /**
  * 应用前重检：目标脑图、目标节点与必要上下文（父节点文字、原文字）必须与提案时一致。
  * 不因脑图其它位置的无关变化一律阻止。
@@ -163,15 +227,18 @@ const beforeOf = (proposal: AgentProposalRecord, op: ProposalOp) => {
 export function conflicts(state: ServerState, proposal: AgentProposalRecord): string | null {
   const map = state.space.maps[proposal.mapId]
   if (!map || map.deletedAt !== null) return '目标脑图已不存在或已移入回收站'
+  const newIds = new Set(
+    proposal.ops.flatMap((op) => (op.type === 'add' && op.nodeId ? [op.nodeId] : [])),
+  )
   for (const op of proposal.ops) {
-    const stored = beforeOf(proposal, op)
     if (op.type === 'text') {
       const node = map.nodes[op.nodeId]
       if (!node) return '目标节点已不存在'
-      const expected = stored && stored.type === 'text' ? stored.before : op.before
-      if (node.text !== expected) return '目标节点文字已被修改'
+      if (node.text !== op.before) return '目标节点文字已被修改'
       continue
     }
+    // 同一提案中新创建的父节点在应用前还不在 map 中，不需要做历史文字比对。
+    if (newIds.has(op.parentId)) continue
     const parent = map.nodes[op.parentId]
     if (!parent) return '目标父节点已不存在'
     if (parent.text !== op.parentText) return '目标父节点文字已被修改'
@@ -207,9 +274,22 @@ export function applyProposal(input: {
       },
     },
   ]
+  const nodes = new Map(Object.entries(map.nodes))
+  const nextOrder = new Map<string, number>()
+  const orderFor = (parentId: string) => {
+    let next = nextOrder.get(parentId)
+    if (next === undefined) {
+      let max = Number.NEGATIVE_INFINITY
+      for (const sibling of nodes.values())
+        if (sibling.parentId === parentId) max = Math.max(max, sibling.order)
+      next = Number.isFinite(max) ? max + 1 : 1
+    }
+    nextOrder.set(parentId, next + 1)
+    return next
+  }
   for (const op of input.ops) {
     if (op.type === 'text') {
-      const node = map.nodes[op.nodeId]
+      const node = nodes.get(op.nodeId)
       if (!node) return { ok: false, reason: '目标节点已不存在' }
       changes.push({
         mapId: map.id,
@@ -220,11 +300,18 @@ export function applyProposal(input: {
       })
       continue
     }
-    const parent = map.nodes[op.parentId]
+    const parent = nodes.get(op.parentId)
     if (!parent) return { ok: false, reason: '目标父节点已不存在' }
-    const siblings = Object.values(map.nodes).filter((node) => node.parentId === parent.id)
-    const order = siblings.length ? Math.max(...siblings.map((node) => node.order)) + 1 : 1
-    const node = makeNode(crypto.randomUUID(), parent.id, op.text, order)
+    let nodeId = op.nodeId
+    if (nodeId === undefined) {
+      do nodeId = crypto.randomUUID()
+      while (nodes.has(nodeId))
+    } else if (!safeId(nodeId) || nodes.has(nodeId)) {
+      return { ok: false, reason: '新增节点标识冲突' }
+    }
+    if (nodes.size + 1 > LIMITS.nodes) return { ok: false, reason: '脑图节点数已达上限' }
+    const node = makeNode(nodeId, parent.id, op.text, orderFor(parent.id))
+    nodes.set(nodeId, node)
     changes.push({ mapId: map.id, nodeId: node.id, field: '$node', before: null, after: node })
   }
   const operation: Operation = {

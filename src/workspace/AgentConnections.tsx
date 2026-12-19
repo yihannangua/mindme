@@ -65,6 +65,66 @@ interface ProposalDraftItem {
   include: boolean
 }
 
+/** 找出新增项之间的父子关系；父节点仍是已有节点时返回 -1。 */
+export function proposalParentIndexes(items: ProposalItem[]): number[] {
+  const addIndexes = new Map<string, number>()
+  items.forEach((item, index) => {
+    if (item.kind === 'add' && item.nodeId) addIndexes.set(item.nodeId, index)
+  })
+  return items.map((item) =>
+    item.kind === 'add' && item.parentId ? (addIndexes.get(item.parentId) ?? -1) : -1,
+  )
+}
+
+/** 按新增项之间的父子关系计算缩进层级。 */
+export function proposalItemDepths(parents: number[]): number[] {
+  return parents.map((_, index) => {
+    let depth = 0
+    let parent = parents[index]
+    const seen = new Set<number>()
+    while (parent >= 0 && !seen.has(parent)) {
+      seen.add(parent)
+      depth++
+      parent = parents[parent]
+    }
+    return depth
+  })
+}
+
+/** 取消节点时级联取消后代；重新勾选时保证祖先也处于勾选状态。 */
+export function withProposalInclude(
+  items: ProposalDraftItem[],
+  parents: number[],
+  index: number,
+  include: boolean,
+): ProposalDraftItem[] {
+  const next = items.map((entry) => ({ ...entry }))
+  if (!next[index]) return next
+  if (include) {
+    let current = index
+    const seen = new Set<number>()
+    while (current >= 0 && !seen.has(current)) {
+      seen.add(current)
+      next[current] = { ...next[current], include: true }
+      current = parents[current]
+    }
+    return next
+  }
+  const affected = new Set<number>([index])
+  let grew = true
+  while (grew) {
+    grew = false
+    parents.forEach((parent, position) => {
+      if (parent >= 0 && affected.has(parent) && !affected.has(position)) {
+        affected.add(position)
+        grew = true
+      }
+    })
+  }
+  for (const position of affected) next[position] = { ...next[position], include: false }
+  return next
+}
+
 const actionLabels: Record<string, string> = {
   mindme_list_maps: '列出授权脑图',
   mindme_search_nodes: '搜索节点',
@@ -263,7 +323,12 @@ export function AgentConnections({
           return [
             item.kind === 'text'
               ? { type: 'text' as const, nodeId: item.nodeId, text }
-              : { type: 'add' as const, parentId: item.parentId, text },
+              : {
+                  type: 'add' as const,
+                  ...(item.nodeId ? { nodeId: item.nodeId } : {}),
+                  parentId: item.parentId,
+                  text,
+                },
           ]
         })
         if (!ops.length) throw new Error('请至少保留一项提案内容')
@@ -486,13 +551,15 @@ export function AgentConnections({
       <section className="agent-card">
         <h3>待确认提案（{proposals.length}）</h3>
         <p className="muted">
-          提案不会直接修改脑图；确认后整份应用，应用前自动保存历史版本。可修改文字或取消其中一项。
+          提案不会直接修改脑图；确认后整份应用，应用前自动保存历史版本。整棵树按层级展示；取消节点会连带取消它的后代，重新勾选后代时也会勾选祖先。
         </p>
         {proposals.length === 0 && <p className="muted">暂无待确认提案。</p>}
         {proposals.map((proposal) => {
           const items =
             drafts[proposal.id] ??
             proposal.items.map((item) => ({ text: item.after, include: true }))
+          const parents = proposalParentIndexes(proposal.items)
+          const depths = proposalItemDepths(parents)
           return (
             <div className="agent-proposal" key={proposal.id}>
               <p>
@@ -503,7 +570,10 @@ export function AgentConnections({
               </p>
               <ul className="agent-proposal-items">
                 {proposal.items.map((item, index) => (
-                  <li key={`${proposal.id}-${index}`}>
+                  <li
+                    key={`${proposal.id}-${index}`}
+                    style={depths[index] ? { marginLeft: `${depths[index] * 16}px` } : undefined}
+                  >
                     <label className="agent-check">
                       <input
                         type="checkbox"
@@ -511,10 +581,11 @@ export function AgentConnections({
                         onChange={(event) =>
                           setDrafts((current) => ({
                             ...current,
-                            [proposal.id]: items.map((entry, position) =>
-                              position === index
-                                ? { ...entry, include: event.target.checked }
-                                : entry,
+                            [proposal.id]: withProposalInclude(
+                              items,
+                              parents,
+                              index,
+                              event.target.checked,
                             ),
                           }))
                         }

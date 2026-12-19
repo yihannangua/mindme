@@ -1,6 +1,6 @@
 # mindme
 
-支持离线编辑与实时同步的自托管脑图应用，当前版本为 **1.0.3**。前端可独立在本地使用；需要跨设备同步时，可部署 Node.js、SQLite 和 WebSocket 后端，并使用 Passkey 登录。
+支持离线编辑与实时同步的自托管脑图应用，当前版本为 **1.0.4**。前端可独立在本地使用；需要跨设备同步时，可部署 Node.js、SQLite 和 WebSocket 后端，并使用 Passkey 登录。
 
 ![mindme 演示脑图](docs/images/editor.png)
 
@@ -14,7 +14,7 @@
 - Markdown 大纲与 XMind 8 导入，单图/全空间 JSON 备份，历史版本和回收站。
 - IndexedDB 本地保存、待同步队列、断网编辑及联网重试；构建后的应用壳支持已访问设备离线加载。
 - 可选 Node.js/SQLite 后端提供跨设备增量同步、WebSocket 通知、Passkey、离线恢复码和会话续期。
-- 自托管后端支持外部 Agent 连接：默认开启，可创建独立凭据、授权读取范围与确认方式，并可接收确认后写入提案。
+- 自托管后端支持外部 Agent 连接：默认开启，可创建独立凭据、授权读取范围与确认方式，并可接收确认后写入提案；提案支持一次新增一整棵有序子树。
 - 页面检测 GitHub 新版本并显示更新提示，提供本地部署、服务器部署和交给 Agent 部署的指引；不在浏览器自动执行服务器部署。
 
 ## 技术栈
@@ -76,6 +76,8 @@ MCP stdio 适配器需要先构建服务端：
 npm run build:server
 MINDME_AGENT_URL=http://127.0.0.1:3180 MINDME_AGENT_TOKEN=mmr_... npm run agent:mcp
 ```
+
+`mindme_propose_changes` 只允许新增节点和修改文字：`add` 挂到已有父节点，`text` 修改已有节点文字，`add_tree` 用 `parentId` 加递归的 `nodes: [{ text, children? }]` 一次提交一整棵树（同级按数组顺序）。单份提案最多新增 500 个节点、树最多 32 层。
 
 ## 数据存储
 
