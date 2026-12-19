@@ -207,9 +207,22 @@ export function applyProposal(input: {
       },
     },
   ]
+  const nodes = new Map(Object.entries(map.nodes))
+  const nextOrder = new Map<string, number>()
+  const orderFor = (parentId: string) => {
+    let next = nextOrder.get(parentId)
+    if (next === undefined) {
+      let max = Number.NEGATIVE_INFINITY
+      for (const sibling of nodes.values())
+        if (sibling.parentId === parentId) max = Math.max(max, sibling.order)
+      next = Number.isFinite(max) ? max + 1 : 1
+    }
+    nextOrder.set(parentId, next + 1)
+    return next
+  }
   for (const op of input.ops) {
     if (op.type === 'text') {
-      const node = map.nodes[op.nodeId]
+      const node = nodes.get(op.nodeId)
       if (!node) return { ok: false, reason: '目标节点已不存在' }
       changes.push({
         mapId: map.id,
@@ -220,11 +233,10 @@ export function applyProposal(input: {
       })
       continue
     }
-    const parent = map.nodes[op.parentId]
+    const parent = nodes.get(op.parentId)
     if (!parent) return { ok: false, reason: '目标父节点已不存在' }
-    const siblings = Object.values(map.nodes).filter((node) => node.parentId === parent.id)
-    const order = siblings.length ? Math.max(...siblings.map((node) => node.order)) + 1 : 1
-    const node = makeNode(crypto.randomUUID(), parent.id, op.text, order)
+    const node = makeNode(crypto.randomUUID(), parent.id, op.text, orderFor(parent.id))
+    nodes.set(node.id, node)
     changes.push({ mapId: map.id, nodeId: node.id, field: '$node', before: null, after: node })
   }
   const operation: Operation = {

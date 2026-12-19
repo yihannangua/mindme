@@ -257,4 +257,39 @@ describe('外部 Agent 确认后写入提案', () => {
     })
     expect(unknownMap.status).toBe(404)
   })
+
+  it('同批新增多个同级子节点按提交顺序分配递增 order', async () => {
+    const { app, maps, connect, propose, post } = await fixture()
+    const created = await connect({ mapIds: [maps.mapId], allowWrite: true })
+    const names = ['第一', '第二', '第三']
+    const proposed = await propose(created.body.credential as string, {
+      apiVersion: 1,
+      requestId: 'req-prop-order-1',
+      action: 'mindme_propose_changes',
+      params: {
+        mapId: maps.mapId,
+        summary: '批量新增子节点',
+        ops: names.map((text) => ({ type: 'add', parentId: maps.rootId, text })),
+      },
+    })
+    expect(proposed.status).toBe(201)
+    const { proposalId } = (await proposed.json()) as { proposalId: string }
+    const applied = await post(
+      `/api/agent/proposals/${proposalId}/decision`,
+      { decision: 'apply' },
+      created.auth,
+    )
+    expect(applied.status).toBe(200)
+    const map = loadState(app.database.sql).space.maps[maps.mapId]
+    expect(
+      Object.values(map.nodes)
+        .filter((node) => names.includes(node.text))
+        .sort((a, b) => a.order - b.order)
+        .map((node) => [node.text, node.order]),
+    ).toEqual([
+      ['第一', 2],
+      ['第二', 3],
+      ['第三', 4],
+    ])
+  })
 })
