@@ -9,6 +9,7 @@
 3. 运行 `npm run check`、`npm run build` 和 `npm run build:server`。涉及画布行为时运行 `npm run test:e2e:ci`，涉及 Node 认证/同步时运行 `npm run test:node`；草图变化运行 `npm run test:prototype`。
 4. PR 中说明问题、改动、验证结果和用户可见变化；没有执行的检查如实注明。
 5. 不提交私人脑图、真实配置、Cookie、恢复码、数据库、环境密钥或包含这些信息的测试附件。
+6. 用户可见行为变化须在合并或发布前同步更新操作指南（`src/workspace/help-content.ts`）、相关文档与对应帮助测试；未同步不进入发布包。
 
 测试应验证行为和实际风险，不要求为纯文案变化编写测试。CI 只做自动检查，不负责生产部署。
 
