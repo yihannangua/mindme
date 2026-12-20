@@ -196,6 +196,12 @@ test('帮助文档覆盖连线、概括和外部 Agent 连接', async ({ page })
     help.getByRole('heading', { name: '创建连接与一次性凭据', exact: true }),
   ).toBeVisible()
   await expect(help.getByRole('heading', { name: '批准读取与写入提案', exact: true })).toBeVisible()
+  await expect(help.getByRole('heading', { name: '修改连接设置与限额', exact: true })).toBeVisible()
+  await expect(
+    help.getByRole('heading', { name: '自动写入、限额与图标目录', exact: true }),
+  ).toBeVisible()
+  await expect(help.getByText(/新连接默认五类全部不允许/)).toBeVisible()
+  await expect(help.getByText(/只有成功应用才计数/)).toBeVisible()
   await expect(help.getByRole('complementary', { name: '凭据只显示一次' })).toContainText(
     '撤销该连接',
   )
