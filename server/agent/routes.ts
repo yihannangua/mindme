@@ -63,6 +63,14 @@ export class AgentHttp {
       }
       return json({ error: '请求方法不支持' }, 405)
     }
+    const settings = pathname.match(/^\/api\/agent\/connections\/([^/]+)\/settings$/)
+    if (settings) {
+      if (request.method !== 'POST') return json({ error: '请求方法不支持' }, 405)
+      if (!idPattern.test(settings[1])) return json({ error: '连接标识不合法' }, 400)
+      const body = await read()
+      if (body === null) return json({ error: '请求格式不合法' }, 400)
+      return response(this.service.updateConnectionSettings(session.sub, settings[1], body))
+    }
     const revoke = pathname.match(/^\/api\/agent\/connections\/([^/]+)\/revoke$/)
     if (revoke) {
       if (request.method !== 'POST') return json({ error: '请求方法不支持' }, 405)

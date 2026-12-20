@@ -266,7 +266,7 @@ describe('外部 Agent 确认后写入提案', () => {
         ops: [{ type: 'delete', nodeId: maps.childId }],
       },
     })
-    expect(deniedOp.status).toBe(400)
+    expect(deniedOp.status).toBe(403)
     const unknownMap = await propose(credential, {
       apiVersion: 1,
       requestId: 'req-prop-0004',

@@ -7,6 +7,93 @@ export type AgentScopeMode = 'specific' | 'all'
 /** 读取确认方式：授权范围内直接读取，或每次读取前由用户在 Mindme 确认。 */
 export type AgentConfirmMode = 'direct' | 'confirm'
 export type AgentPermission = 'read' | 'write'
+export type AgentWriteOperation = 'text' | 'add' | 'delete' | 'move' | 'marker'
+export type AgentWriteMode = 'off' | 'confirm' | 'auto'
+export type AgentWritePolicy = Record<AgentWriteOperation, AgentWriteMode>
+export interface AgentWriteLimits {
+  /** null 表示不限。 */
+  singleNodes: number | null
+  dailyNodes: number | null
+}
+export interface AgentWriteConfig {
+  policy: AgentWritePolicy
+  limits: AgentWriteLimits
+}
+
+export const AGENT_WRITE_OPERATIONS: readonly AgentWriteOperation[] = [
+  'text',
+  'add',
+  'delete',
+  'move',
+  'marker',
+]
+export const AGENT_WRITE_MODES: readonly AgentWriteMode[] = ['off', 'confirm', 'auto']
+export const AGENT_WRITE_DEFAULT_LIMITS: AgentWriteLimits = {
+  singleNodes: 500,
+  dailyNodes: 1000,
+}
+
+export function offWritePolicy(): AgentWritePolicy {
+  return { text: 'off', add: 'off', delete: 'off', move: 'off', marker: 'off' }
+}
+
+export function defaultWriteConfig(): AgentWriteConfig {
+  return { policy: offWritePolicy(), limits: { ...AGENT_WRITE_DEFAULT_LIMITS } }
+}
+
+/** 旧版只有 read / write：write 只覆盖当时允许的修改文字与新增节点（需确认）。 */
+export function legacyWriteConfig(permissions: readonly string[]): AgentWriteConfig {
+  const policy = offWritePolicy()
+  if (permissions.includes('write')) {
+    policy.text = 'confirm'
+    policy.add = 'confirm'
+  }
+  return { policy, limits: { ...AGENT_WRITE_DEFAULT_LIMITS } }
+}
+
+/** 从持久化列恢复写配置；损坏的值退回旧的 read/write 语义，不扩大权限。 */
+export function readWriteConfig(
+  raw: string | null | undefined,
+  permissions: string[],
+): AgentWriteConfig {
+  if (!raw) return legacyWriteConfig(permissions)
+  try {
+    const parsed = JSON.parse(raw) as Partial<AgentWriteConfig> | null
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      !parsed.policy ||
+      typeof parsed.policy !== 'object'
+    )
+      return legacyWriteConfig(permissions)
+    const policy = offWritePolicy()
+    for (const operation of AGENT_WRITE_OPERATIONS) {
+      const value = (parsed.policy as Record<string, unknown>)[operation]
+      if (typeof value === 'string' && (AGENT_WRITE_MODES as readonly string[]).includes(value))
+        policy[operation] = value as AgentWriteMode
+    }
+    const limits = parsed.limits
+    if (!limits || typeof limits !== 'object') return legacyWriteConfig(permissions)
+    const validLimit = (value: unknown): number | null | undefined =>
+      value === null
+        ? null
+        : Number.isSafeInteger(value) && Number(value) >= 1
+          ? Number(value)
+          : undefined
+    const singleNodes = validLimit(limits.singleNodes)
+    const dailyNodes = validLimit(limits.dailyNodes)
+    if (singleNodes === undefined || dailyNodes === undefined) return legacyWriteConfig(permissions)
+    if (singleNodes !== null && dailyNodes !== null && singleNodes > dailyNodes)
+      return legacyWriteConfig(permissions)
+    return { policy, limits: { singleNodes, dailyNodes } }
+  } catch {
+    return legacyWriteConfig(permissions)
+  }
+}
+
+/** 按服务器时区 CST（Asia/Shanghai，无夏令时）计算 UTC 日期串。 */
+export const agentWriteDay = (now: number) =>
+  new Date(now + 8 * 3600 * 1000).toISOString().slice(0, 10)
 export type AgentRequestStatus = 'pending' | 'granted' | 'denied' | 'expired'
 export type AgentPermitKind = 'once' | 'task'
 
@@ -17,6 +104,7 @@ export const AGENT_ACTIONS = [
   'mindme_get_subtree',
   'mindme_get_map_outline',
   'mindme_get_map_batch',
+  'mindme_get_marker_catalog',
 ] as const
 export type AgentAction = (typeof AGENT_ACTIONS)[number]
 
@@ -28,6 +116,8 @@ export interface AgentConnection {
   scopeMode: AgentScopeMode
   confirmMode: AgentConfirmMode
   permissions: AgentPermission[]
+  writePolicy: AgentWritePolicy
+  writeLimits: AgentWriteLimits
   mapIds: string[]
   createdAt: number
   expiresAt: number | null
@@ -72,6 +162,19 @@ export interface AgentAccessEntry {
   at: number
 }
 
+export interface AgentAutoWriteRecord {
+  id: string
+  connectionId: string
+  requestId: string
+  requestHash: string
+  mapId: string
+  day: string
+  affectedNodes: number
+  kinds: string
+  resultJson: string
+  createdAt: number
+}
+
 const schema = `CREATE TABLE IF NOT EXISTS agent_connections (
   id TEXT PRIMARY KEY,
   subject TEXT NOT NULL,
@@ -85,7 +188,8 @@ const schema = `CREATE TABLE IF NOT EXISTS agent_connections (
   last_used_at INTEGER,
   revoked_at INTEGER,
   auth_gen INTEGER NOT NULL DEFAULT 0,
-  token_hash TEXT NOT NULL UNIQUE
+  token_hash TEXT NOT NULL UNIQUE,
+  write_config TEXT
 );
 CREATE TABLE IF NOT EXISTS agent_scope_maps (
   connection_id TEXT NOT NULL,
@@ -145,7 +249,21 @@ CREATE TABLE IF NOT EXISTS agent_proposals (
   decided_at INTEGER,
   applied_revision INTEGER
 );
-CREATE INDEX IF NOT EXISTS agent_proposals_conn ON agent_proposals(connection_id,status);`
+CREATE INDEX IF NOT EXISTS agent_proposals_conn ON agent_proposals(connection_id,status);
+CREATE TABLE IF NOT EXISTS agent_auto_writes (
+  id TEXT PRIMARY KEY,
+  connection_id TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  request_hash TEXT NOT NULL,
+  map_id TEXT NOT NULL,
+  day TEXT NOT NULL,
+  affected_nodes INTEGER NOT NULL,
+  kinds TEXT NOT NULL,
+  result_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  UNIQUE (connection_id, request_id)
+);
+CREATE INDEX IF NOT EXISTS agent_auto_writes_conn_day ON agent_auto_writes(connection_id, day);`
 
 interface AgentDatabase {
   sql: StorageSql
@@ -168,6 +286,7 @@ interface ConnectionRow extends RowBase {
   last_used_at: number | null
   revoked_at: number | null
   auth_gen: number
+  write_config: string | null
 }
 
 interface RequestRow extends RowBase {
@@ -212,6 +331,19 @@ export interface AgentProposalRecord {
   expiresAt: number
   decidedAt: number | null
   appliedRevision: number | null
+}
+
+interface AutoWriteRow extends RowBase {
+  id: string
+  connection_id: string
+  request_id: string
+  request_hash: string
+  map_id: string
+  day: string
+  affected_nodes: number
+  kinds: string
+  result_json: string
+  created_at: number
 }
 
 interface PermitRow extends RowBase {
@@ -268,6 +400,12 @@ export class AgentStore {
     this.database.transaction(() => {
       for (const statement of schema.split(';\n'))
         if (statement.trim()) this.database.sql.exec(statement)
+      // 旧库升级：只增加可空列，不改变已有连接。缺少 write_config 的行按旧 read/write 语义读取。
+      const columns = this.database.sql
+        .exec<{ name: string }>('PRAGMA table_info(agent_connections)')
+        .toArray()
+      if (!columns.some((column) => column.name === 'write_config'))
+        this.database.sql.exec('ALTER TABLE agent_connections ADD COLUMN write_config TEXT')
     })
     this.pepper = options.pepper ?? this.loadPepper()
   }
@@ -334,6 +472,8 @@ export class AgentStore {
     }
   }
   private connectionFrom(row: ConnectionRow, mapIds: string[]): AgentConnection {
+    const permissions = JSON.parse(row.permissions) as AgentPermission[]
+    const writeConfig = readWriteConfig(row.write_config, permissions)
     return {
       id: row.id,
       subject: row.subject,
@@ -341,7 +481,9 @@ export class AgentStore {
       clientType: row.client_type,
       scopeMode: row.scope_mode,
       confirmMode: row.confirm_mode,
-      permissions: JSON.parse(row.permissions) as AgentPermission[],
+      permissions,
+      writePolicy: writeConfig.policy,
+      writeLimits: writeConfig.limits,
       mapIds,
       createdAt: row.created_at,
       expiresAt: row.expires_at,
@@ -779,6 +921,75 @@ export class AgentStore {
     )
     return true
   }
+  /** 编辑连接设置：写策略和限额立即生效；不更换 token。 */
+  setWriteConfig(id: string, config: AgentWriteConfig) {
+    const row = this.database.sql
+      .exec<{ permissions: string }>('SELECT permissions FROM agent_connections WHERE id=?', id)
+      .toArray()[0]
+    if (!row) return false
+    const current = JSON.parse(row.permissions) as AgentPermission[]
+    const next: AgentPermission[] = current.includes('read') ? ['read'] : []
+    // 兼容回滚到只认识 write 的旧版本：仅在 text/add 仍被允许时保留旧 write 标记。
+    if (config.policy.text !== 'off' || config.policy.add !== 'off') next.push('write')
+    this.database.sql.exec(
+      'UPDATE agent_connections SET write_config=?, permissions=?, auth_gen=auth_gen+1 WHERE id=?',
+      JSON.stringify(config),
+      JSON.stringify(next),
+      id,
+    )
+    return true
+  }
+  autoWriteByRequest(connectionId: string, requestId: string) {
+    const row = this.database.sql
+      .exec<AutoWriteRow>(
+        'SELECT * FROM agent_auto_writes WHERE connection_id=? AND request_id=?',
+        connectionId,
+        requestId,
+      )
+      .toArray()[0]
+    return row ? this.autoWriteFrom(row) : null
+  }
+  dailyAutoWriteNodes(connectionId: string, day: string) {
+    const row = this.database.sql
+      .exec<{ total: number | null }>(
+        'SELECT SUM(affected_nodes) AS total FROM agent_auto_writes WHERE connection_id=? AND day=?',
+        connectionId,
+        day,
+      )
+      .toArray()[0]
+    return Number(row?.total ?? 0)
+  }
+  recordAutoWrite(input: Omit<AgentAutoWriteRecord, 'id'>) {
+    const id = crypto.randomUUID()
+    this.database.sql.exec(
+      'INSERT INTO agent_auto_writes(id,connection_id,request_id,request_hash,map_id,day,affected_nodes,kinds,result_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
+      id,
+      input.connectionId,
+      input.requestId,
+      input.requestHash,
+      input.mapId,
+      input.day,
+      input.affectedNodes,
+      input.kinds,
+      input.resultJson,
+      input.createdAt,
+    )
+    return id
+  }
+  private autoWriteFrom(row: AutoWriteRow): AgentAutoWriteRecord {
+    return {
+      id: row.id,
+      connectionId: row.connection_id,
+      requestId: row.request_id,
+      requestHash: row.request_hash,
+      mapId: row.map_id,
+      day: row.day,
+      affectedNodes: row.affected_nodes,
+      kinds: row.kinds,
+      resultJson: row.result_json,
+      createdAt: row.created_at,
+    }
+  }
   createProposal(input: {
     connectionId: string
     requestId: string
@@ -910,6 +1121,10 @@ export class AgentStore {
       this.database.sql.exec(
         "DELETE FROM agent_proposals WHERE status NOT IN ('pending','applying') AND expires_at<=?",
         now - 3600 * 1000,
+      )
+      this.database.sql.exec(
+        'DELETE FROM agent_auto_writes WHERE created_at<=?',
+        now - AGENT_LIMITS.accessRetentionMs,
       )
       this.database.sql.exec(
         'DELETE FROM agent_access WHERE at<=?',

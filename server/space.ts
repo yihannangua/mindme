@@ -114,7 +114,13 @@ export class PersonalSpace {
       sub,
     )
   }
-  sync(since: number, operations: Operation[], now: number, capabilities?: SyncClientCapabilities) {
+  sync(
+    since: number,
+    operations: Operation[],
+    now: number,
+    capabilities?: SyncClientCapabilities,
+    hooks: { inTransaction?: boolean; afterPersist?: (seq: number) => void } = {},
+  ) {
     const sql = this.database.sql,
       current = Number(this.database.readMeta('seq') ?? 0)
     if (!operations.length) {
@@ -133,7 +139,7 @@ export class PersonalSpace {
             : {}),
         }
     }
-    const { state, results, changed } = this.database.transaction(() => {
+    const apply = () => {
       let state = loadState(sql)
       const before = clone(state),
         results: OperationResult[] = []
@@ -153,8 +159,12 @@ export class PersonalSpace {
         results.push(merged.result)
       }
       persistState(sql, before, state, now)
+      if (state.seq !== before.seq) hooks.afterPersist?.(state.seq)
       return { state, results, changed: state.seq !== before.seq }
-    })
+    }
+    const { state, results, changed } = hooks.inTransaction
+      ? apply()
+      : this.database.transaction(apply)
     if (changed) this.onCommit(state.seq)
     const changes = readDelta(sql, since, state.seq)
     return {

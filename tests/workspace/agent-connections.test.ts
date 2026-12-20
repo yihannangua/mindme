@@ -34,6 +34,15 @@ describe('AgentConnections', () => {
     expect(html).toContain('Agent 连接')
     expect(html).toContain('创建连接')
     expect(html).not.toContain('Agent 连接（未启用）')
+    expect(html).toContain('写入操作授权')
+    for (const label of ['修改文字', '新增节点', '删除节点', '移动节点', '添加图标']) {
+      expect(html).toContain(label)
+    }
+    expect(html).toContain('单次最多节点数')
+    expect(html).toContain('每日最多节点数')
+    expect(html).toContain('留空 = 不限')
+    expect(html).toContain('可设置的图标清单（9 类 / 93 个）')
+    expect(html).toContain('mindme_get_marker_catalog')
   })
 })
 
