@@ -632,3 +632,102 @@ test('外部 Agent 一次新增整棵树，在审批页级联取消分支后应�
     await context.close()
   }
 })
+
+test('外部 Agent 的写操作授权可在授权后编辑，并按 auto 策略直接新增', async ({ browser }) => {
+  const context = await browser.newContext()
+  try {
+    const session = await login(context)
+    const headers = { origin: base, 'X-CSRF-Token': session.csrf }
+    const sync = (since: number, operations: unknown[]) =>
+      context.request.post(`${base}/api/sync`, {
+        headers,
+        data: { schemaVersion: 1, since, operations },
+      })
+    const initial = await (await sync(0, [])).json()
+    const { createMap } = await import('../../src/domain/model')
+    const { diffSpace } = await import('../../src/domain/operations')
+    const now = Date.now()
+    const mapName = `自动写入-${now}`
+    const space = createMap(initial.space, mapName, { now, id: () => crypto.randomUUID() })
+    const mapId = Object.keys(space.maps).find((id) => !initial.space.maps[id])!
+    expect(
+      (
+        await sync(initial.seq, [
+          {
+            schemaVersion: 1,
+            opId: crypto.randomUUID(),
+            stamp: { deviceId: crypto.randomUUID(), deviceSeq: 1, at: now, uncertainty: 0 },
+            baseRevision: initial.seq,
+            state: 'pending',
+            attempts: 0,
+            changes: diffSpace(initial.space, space),
+          },
+        ])
+      ).status(),
+    ).toBe(200)
+
+    const connectionName = `自动写入设置-${now}`
+    const created = await context.request.post(`${base}/api/agent/connections`, {
+      headers,
+      data: {
+        name: connectionName,
+        clientType: 'other',
+        scopeMode: 'specific',
+        mapIds: [mapId],
+        confirmMode: 'direct',
+        expiresInDays: null,
+        acknowledgeExternal: true,
+        writePolicy: { text: 'off', add: 'off', delete: 'off', move: 'off', marker: 'off' },
+        writeLimits: { singleNodes: 500, dailyNodes: 1000 },
+      },
+    })
+    expect(created.status()).toBe(201)
+    const { credential } = (await created.json()) as { credential: string }
+
+    const page = await context.newPage()
+    await page.goto(base)
+    await page.getByRole('button', { name: 'Agent 连接', exact: true }).click()
+    await expect(page.getByRole('heading', { name: 'Agent 连接', exact: true })).toBeVisible()
+    const card = page.locator('.agent-connection').filter({ hasText: connectionName })
+    await expect(card).toBeVisible()
+    await card.getByRole('button', { name: '编辑设置', exact: true }).click()
+    await card.getByLabel('编辑连接：新增节点执行方式').selectOption('auto')
+    await card.getByLabel('单次最多节点数').fill('2')
+    await card.getByLabel('每日最多节点数').fill('4')
+    await card.getByRole('button', { name: '保存设置', exact: true }).click()
+    await expect(card.getByRole('button', { name: '编辑设置', exact: true })).toBeVisible()
+
+    const connections = (await (
+      await context.request.get(`${base}/api/agent/connections`)
+    ).json()) as {
+      connections: {
+        name: string
+        writePolicy: { add: string }
+        writeLimits: { singleNodes: number }
+      }[]
+    }
+    const updated = connections.connections.find((item) => item.name === connectionName)
+    expect(updated?.writePolicy.add).toBe('auto')
+    expect(updated?.writeLimits.singleNodes).toBe(2)
+
+    const proposed = await context.request.post(`${base}/api/agent/propose`, {
+      headers: { authorization: `Bearer ${credential}` },
+      data: {
+        apiVersion: 1,
+        requestId: `req-e2e-auto-${now}`,
+        action: 'mindme_propose_changes',
+        params: {
+          mapId,
+          summary: '端到端自动新增',
+          ops: [{ type: 'add', parentId: space.maps[mapId].rootId, text: '自动节点' }],
+        },
+      },
+    })
+    expect(proposed.status()).toBe(200)
+    const body = (await proposed.json()) as { status: string; addedNodeIds: string[] }
+    expect(body.status).toBe('applied')
+    expect(body.addedNodeIds).toHaveLength(1)
+  } finally {
+    await context.close()
+  }
+})

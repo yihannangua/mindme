@@ -102,7 +102,7 @@ const tools = [
   {
     name: 'mindme_propose_changes',
     description:
-      '提交写入提案（新增节点、一次新增一整棵树或修改文字），不会直接修改脑图；需用户在 Mindme 确认后才应用。add_tree 用嵌套 nodes 一次提交整棵子树，nodes 数组顺序即同级顺序，单份提案最多新增 500 个节点、树最多 32 层。',
+      '提交写入操作：新增节点/整棵树、修改文字、删除节点（整棵子树）、移动节点（改父节点/同级排序）或设置/替换/清除图标。连接在 Mindme 中被授权为“自动”的操作会直接应用并返回 applied；否则生成待确认提案（仍由 Mindme 确认）。add_tree 的 nodes 数组顺序即同级顺序；常规提案单次最多新增 500 个节点、树最多 32 层，自动模式以连接的自定义限额为准。图标可先调用 mindme_get_marker_catalog 获取 category/value 与用法。',
     inputSchema: {
       type: 'object',
       $defs: { proposalTreeNode: proposalTreeNodeSchema },
@@ -119,7 +119,7 @@ const tools = [
           minItems: 1,
           maxItems: 100,
           description:
-            '写入操作。add：在已有父节点下新增一个子节点；text：修改已有节点文字；add_tree：在已有父节点下一次新增一整棵树。',
+            '写入操作。add：新增一个子节点；text：修改已有节点文字；add_tree：一次新增一整棵树；delete：删除非根节点及整棵子树；move：改父节点并设置最终同级位置；marker：设置/替换/清除图标。',
           items: {
             oneOf: [
               {
@@ -157,11 +157,68 @@ const tools = [
                 required: ['type', 'parentId', 'nodes'],
                 additionalProperties: false,
               },
+              {
+                type: 'object',
+                properties: {
+                  type: { type: 'string', const: 'delete' },
+                  nodeId: {
+                    type: 'string',
+                    description: '要删除的已有非根节点 ID；会连同整棵子树删除，确认前请预览',
+                  },
+                },
+                required: ['type', 'nodeId'],
+                additionalProperties: false,
+              },
+              {
+                type: 'object',
+                properties: {
+                  type: { type: 'string', const: 'move' },
+                  nodeId: { type: 'string', description: '要移动的已有非根节点 ID' },
+                  parentId: {
+                    type: 'string',
+                    description: '目标父节点 ID；同一父节点下表示同级排序',
+                  },
+                  index: {
+                    type: 'integer',
+                    minimum: 0,
+                    description: '移动完成后，该节点在新父节点同级列表中的最终位置（0 起）',
+                  },
+                },
+                required: ['type', 'nodeId', 'parentId', 'index'],
+                additionalProperties: false,
+              },
+              {
+                type: 'object',
+                properties: {
+                  type: { type: 'string', const: 'marker' },
+                  nodeId: { type: 'string', description: '要设置图标的已有节点 ID' },
+                  category: {
+                    type: 'string',
+                    description: '图标类别，来自 mindme_get_marker_catalog 的 category',
+                  },
+                  value: {
+                    anyOf: [{ type: 'string' }, { type: 'null' }],
+                    description: '图标值来自目录；null 表示清除该类别图标',
+                  },
+                },
+                required: ['type', 'nodeId', 'category', 'value'],
+                additionalProperties: false,
+              },
             ],
           },
         },
       },
       required: ['mapId', 'summary', 'ops'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'mindme_get_marker_catalog',
+    description:
+      '读取当前版本可用的图标（markers）目录：9 类的 category、value、中文标签、用法与版本号。设置图标前先调用；不读取脑图内容，任何已认证连接都可调用。',
+    inputSchema: {
+      type: 'object',
+      properties: {},
       additionalProperties: false,
     },
   },
@@ -312,7 +369,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
         ? await propose(input, extra.signal)
         : await read(name, input, extra.signal)
     const text = JSON.stringify(result.body)
-    return result.status === 200
+    return result.status >= 200 && result.status < 300
       ? { content: [{ type: 'text', text }] }
       : { isError: true, content: [{ type: 'text', text }] }
   } catch (error) {

@@ -1,6 +1,80 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Copy, ShieldCheck, XCircle } from 'lucide-react'
 import { Dialog } from '../components/Dialog'
+import { markerCategoryLabel, markerLabel } from '../persistence/marker-usage'
+import type { MarkerCategory } from '../domain/types'
+import { agentMarkerCatalog } from '../../shared/marker-catalog'
+
+type WriteOperation = 'text' | 'add' | 'delete' | 'move' | 'marker'
+type WriteMode = 'off' | 'confirm' | 'auto'
+type WritePolicy = Record<WriteOperation, WriteMode>
+interface WriteLimits {
+  singleNodes: number | null
+  dailyNodes: number | null
+}
+
+const writeOperations: { key: WriteOperation; label: string }[] = [
+  { key: 'text', label: '修改文字' },
+  { key: 'add', label: '新增节点' },
+  { key: 'delete', label: '删除节点' },
+  { key: 'move', label: '移动节点' },
+  { key: 'marker', label: '添加图标' },
+]
+const writeModeLabels: Record<WriteMode, string> = {
+  off: '不允许',
+  confirm: '需确认',
+  auto: '自动',
+}
+const emptyWritePolicy = (): WritePolicy => ({
+  text: 'off',
+  add: 'off',
+  delete: 'off',
+  move: 'off',
+  marker: 'off',
+})
+const writePolicySummary = (policy: WritePolicy) => {
+  const active = writeOperations.filter(({ key }) => policy[key] !== 'off')
+  if (!active.length) return '未允许写入操作'
+  return active.map(({ key, label }) => `${label}：${writeModeLabels[policy[key]]}`).join('，')
+}
+const parseLimitField = (value: string): number | null => {
+  const text = value.trim()
+  if (!text) return null
+  const number = Number(text)
+  if (!Number.isInteger(number) || number < 1) throw new Error('限额必须为正整数，留空表示不限')
+  return number
+}
+const limitText = (value: number | null) => (value === null ? '' : String(value))
+const markerCatalog = agentMarkerCatalog()
+
+function WritePolicyEditor({
+  value,
+  onChange,
+  prefix,
+}: {
+  value: WritePolicy
+  onChange: (value: WritePolicy) => void
+  prefix: string
+}) {
+  return (
+    <div className="agent-policy-grid">
+      {writeOperations.map(({ key, label }) => (
+        <label key={key} className="agent-policy-item">
+          <span>{label}</span>
+          <select
+            aria-label={`${prefix}${label}执行方式`}
+            value={value[key]}
+            onChange={(event) => onChange({ ...value, [key]: event.target.value as WriteMode })}
+          >
+            <option value="off">不允许</option>
+            <option value="confirm">需确认</option>
+            <option value="auto">自动</option>
+          </select>
+        </label>
+      ))}
+    </div>
+  )
+}
 
 interface ConnectionView {
   id: string
@@ -10,6 +84,9 @@ interface ConnectionView {
   mapIds: string[]
   confirmMode: 'direct' | 'confirm'
   permissions: string[]
+  writePolicy: WritePolicy
+  writeLimits: WriteLimits
+  writeUsage: { day: string; usedNodes: number }
   createdAt: number
   expiresAt: number | null
   lastUsedAt: number | null
@@ -39,12 +116,20 @@ interface AccessEntry {
 }
 
 interface ProposalItem {
-  kind: 'add' | 'text'
+  kind: 'add' | 'text' | 'delete' | 'move' | 'marker'
   nodeId?: string
   parentId?: string
   path: { id: string; text: string }[]
-  before?: string
-  after: string
+  text?: string
+  before?: string | null
+  after?: string
+  subtreeCount?: number
+  subtreeSample?: { id: string; text: string }[]
+  index?: number
+  fromParentId?: string
+  targetPath?: { id: string; text: string }[]
+  category?: string
+  value?: string | null
 }
 
 interface ProposalView {
@@ -63,6 +148,26 @@ interface ProposalView {
 interface ProposalDraftItem {
   text: string
   include: boolean
+}
+type ProposalOpPayload =
+  | { type: 'text'; nodeId: string; text: string }
+  | { type: 'add'; nodeId?: string; parentId: string; text: string }
+  | { type: 'delete'; nodeId: string }
+  | { type: 'move'; nodeId: string; parentId: string; index: number }
+  | { type: 'marker'; nodeId: string; category: string; value: string | null }
+
+function proposalItemLabel(item: ProposalItem): string {
+  const path = item.path.map((entry) => entry.text).join(' / ')
+  if (item.kind === 'text') return `改写：${path}`
+  if (item.kind === 'add') return `新增：${path}`
+  if (item.kind === 'delete') return `删除（含 ${item.subtreeCount ?? '?'} 个节点）：${path}`
+  if (item.kind === 'move') {
+    const target = item.targetPath?.[item.targetPath.length - 1]?.text ?? item.parentId ?? '?'
+    return `移动：${path} → 「${target}」的第 ${(item.index ?? 0) + 1} 位`
+  }
+  const category = item.category as MarkerCategory
+  if (item.value === null) return `清除图标「${markerCategoryLabel(category)}」：${path}`
+  return `设置图标「${markerLabel(category, item.value ?? '')}」：${path}`
 }
 
 /** 找出新增项之间的父子关系；父节点仍是已有节点时返回 -1。 */
@@ -131,6 +236,8 @@ const actionLabels: Record<string, string> = {
   mindme_get_subtree: '读取分支',
   mindme_get_map_outline: '读取大纲',
   mindme_get_map_batch: '分批读取整图',
+  mindme_get_marker_catalog: '读取图标目录',
+  mindme_auto_write: '自动写入',
 }
 
 const resultLabels: Record<AccessEntry['result'], string> = {
@@ -186,7 +293,13 @@ export function AgentConnections({
   const [confirmMode, setConfirmMode] = useState<'direct' | 'confirm'>('confirm')
   const [expiresInDays, setExpiresInDays] = useState('')
   const [acknowledged, setAcknowledged] = useState(false)
-  const [allowWrite, setAllowWrite] = useState(false)
+  const [writePolicy, setWritePolicy] = useState<WritePolicy>(emptyWritePolicy)
+  const [singleLimit, setSingleLimit] = useState('500')
+  const [dailyLimit, setDailyLimit] = useState('1000')
+  const [editingId, setEditingId] = useState('')
+  const [editPolicy, setEditPolicy] = useState<WritePolicy>(emptyWritePolicy)
+  const [editSingleLimit, setEditSingleLimit] = useState('500')
+  const [editDailyLimit, setEditDailyLimit] = useState('1000')
 
   const load = useCallback(async () => {
     const [connectionData, approvalData, logData, proposalData] = await Promise.all([
@@ -203,7 +316,10 @@ export function AgentConnections({
       const next = { ...current }
       for (const proposal of proposalData.proposals)
         if (!next[proposal.id])
-          next[proposal.id] = proposal.items.map((item) => ({ text: item.after, include: true }))
+          next[proposal.id] = proposal.items.map((item) => ({
+            text: item.after ?? '',
+            include: true,
+          }))
       return next
     })
   }, [])
@@ -276,14 +392,20 @@ export function AgentConnections({
         confirmMode,
         expiresInDays: expiresInDays ? Number(expiresInDays) : null,
         acknowledgeExternal: acknowledged,
-        allowWrite,
+        writePolicy,
+        writeLimits: {
+          singleNodes: parseLimitField(singleLimit),
+          dailyNodes: parseLimitField(dailyLimit),
+        },
       })
       const result = created as { credential: string }
       setCredential(result.credential)
       setName('')
       setSelected([])
       setAcknowledged(false)
-      setAllowWrite(false)
+      setWritePolicy(emptyWritePolicy())
+      setSingleLimit('500')
+      setDailyLimit('1000')
       setExpiresInDays('')
     })
 
@@ -314,19 +436,39 @@ export function AgentConnections({
           return
         }
         const items =
-          drafts[proposal.id] ?? proposal.items.map((item) => ({ text: item.after, include: true }))
-        const ops = proposal.items.flatMap((item, index) => {
+          drafts[proposal.id] ??
+          proposal.items.map((item) => ({ text: item.after ?? '', include: true }))
+        const ops = proposal.items.flatMap((item, index): ProposalOpPayload[] => {
           const draft = items[index]
           if (!draft?.include) return []
+          if (item.kind === 'delete') return [{ type: 'delete' as const, nodeId: item.nodeId! }]
+          if (item.kind === 'move')
+            return [
+              {
+                type: 'move' as const,
+                nodeId: item.nodeId!,
+                parentId: item.parentId!,
+                index: item.index!,
+              },
+            ]
+          if (item.kind === 'marker')
+            return [
+              {
+                type: 'marker' as const,
+                nodeId: item.nodeId!,
+                category: item.category!,
+                value: item.value ?? null,
+              },
+            ]
           const text = draft.text.trim()
           if (!text) throw new Error('提案中存在空白文字，请填写或移除该项')
           return [
             item.kind === 'text'
-              ? { type: 'text' as const, nodeId: item.nodeId, text }
+              ? { type: 'text' as const, nodeId: item.nodeId!, text }
               : {
                   type: 'add' as const,
                   ...(item.nodeId ? { nodeId: item.nodeId } : {}),
-                  parentId: item.parentId,
+                  parentId: item.parentId!,
                   text,
                 },
           ]
@@ -343,6 +485,26 @@ export function AgentConnections({
       setPendingRevoke('')
     }, '已撤销连接，相关许可立即失效')
 
+  const startEditConnection = (connection: ConnectionView) => {
+    setEditingId(connection.id)
+    setEditPolicy({ ...connection.writePolicy })
+    setEditSingleLimit(limitText(connection.writeLimits.singleNodes))
+    setEditDailyLimit(limitText(connection.writeLimits.dailyNodes))
+    setError('')
+  }
+
+  const saveConnectionSettings = (connection: ConnectionView) =>
+    run(async () => {
+      await post(`/api/agent/connections/${connection.id}/settings`, {
+        writePolicy: editPolicy,
+        writeLimits: {
+          singleNodes: parseLimitField(editSingleLimit),
+          dailyNodes: parseLimitField(editDailyLimit),
+        },
+      })
+      setEditingId('')
+    }, '已更新连接设置，立即生效')
+
   const clearLog = () =>
     run(async () => {
       await post('/api/agent/access-log/clear', {})
@@ -353,8 +515,9 @@ export function AgentConnections({
   return (
     <Dialog title="Agent 连接" close={close} wide>
       <p className="muted">
-        外部 Agent 使用独立凭据，只能访问你明确授权的服务端已同步内容，写入提案仍需你逐份确认；
-        不共享浏览器会话、Passkey 或恢复码。撤销连接或过期后立即停止新的访问。
+        外部 Agent 使用独立凭据，只能访问你明确授权的服务端已同步内容。每类写操作可设为
+        不允许、需确认或自动；自动操作不逐次确认。连接设置可随时编辑，不共享浏览器会话、 Passkey
+        或恢复码。撤销连接或过期后立即停止新的访问。
       </p>
       {error && (
         <p role="alert" className="error-message">
@@ -483,14 +646,54 @@ export function AgentConnections({
           />
           我了解脑图内容可能进入外部 Agent、对话记录或模型服务，且发送后无法收回。
         </label>
-        <label className="agent-check">
+        <p className="field-label">写入操作授权（每类可随时修改）</p>
+        <WritePolicyEditor value={writePolicy} onChange={setWritePolicy} prefix="创建连接：" />
+        {writePolicy.delete !== 'off' && (
+          <p className="agent-warning">
+            删除会移除任意非根节点及其整棵子树，不进入回收站，只能靠历史版本恢复。
+          </p>
+        )}
+        <div className="agent-row">
+          <label className="field-label" htmlFor="agent-single-limit">
+            单次最多节点数
+          </label>
           <input
-            type="checkbox"
-            checked={allowWrite}
-            onChange={(event) => setAllowWrite(event.target.checked)}
+            id="agent-single-limit"
+            inputMode="numeric"
+            placeholder="留空 = 不限"
+            value={singleLimit}
+            onChange={(event) => setSingleLimit(event.target.value)}
           />
-          允许该连接提交修改提案（新增节点或改写文字，仍需你逐份确认后才会生效）
-        </label>
+          <label className="field-label" htmlFor="agent-daily-limit">
+            每日最多节点数
+          </label>
+          <input
+            id="agent-daily-limit"
+            inputMode="numeric"
+            placeholder="留空 = 不限"
+            value={dailyLimit}
+            onChange={(event) => setDailyLimit(event.target.value)}
+          />
+        </div>
+        <p className="muted small">
+          五类自动操作共享「受影响节点数」限额（新增按节点数、删除/移动按整棵子树、文字/图标按涉及节点）；留空表示不限。默认
+          500 / 1000。
+        </p>
+        <details className="agent-marker-help">
+          <summary>
+            可设置的图标清单（{markerCatalog.categories.length} 类 / {markerCatalog.totalValues}{' '}
+            个）
+          </summary>
+          <p className="muted small">{markerCatalog.usage}</p>
+          {markerCatalog.categories.map((category) => (
+            <p key={category.category} className="muted small">
+              <b>{category.label}</b>：{category.values.map((value) => value.label).join('、')}
+            </p>
+          ))}
+          <p className="muted small">
+            外部 Agent 可通过工具 mindme_get_marker_catalog 获取同一目录。
+          </p>
+        </details>
         <div className="dialog-actions">
           <button className="primary" disabled={!csrf} onClick={() => void create()}>
             创建连接
@@ -557,7 +760,7 @@ export function AgentConnections({
         {proposals.map((proposal) => {
           const items =
             drafts[proposal.id] ??
-            proposal.items.map((item) => ({ text: item.after, include: true }))
+            proposal.items.map((item) => ({ text: item.after ?? '', include: true }))
           const parents = proposalParentIndexes(proposal.items)
           const depths = proposalItemDepths(parents)
           return (
@@ -590,22 +793,37 @@ export function AgentConnections({
                           }))
                         }
                       />
-                      {item.kind === 'text' ? '改写' : '新增'}：
-                      {item.path.map((entry) => entry.text).join(' / ')}
+                      {proposalItemLabel(item)}
                     </label>
                     {item.kind === 'text' && <p className="muted">原文字：{item.before ?? ''}</p>}
-                    <textarea
-                      rows={2}
-                      value={items[index]?.text ?? item.after}
-                      onChange={(event) =>
-                        setDrafts((current) => ({
-                          ...current,
-                          [proposal.id]: items.map((entry, position) =>
-                            position === index ? { ...entry, text: event.target.value } : entry,
-                          ),
-                        }))
-                      }
-                    />
+                    {item.kind === 'delete' && item.subtreeSample && (
+                      <p className="muted">
+                        将删除：{item.subtreeSample.map((entry) => entry.text).join('、')}
+                        {(item.subtreeCount ?? 0) > item.subtreeSample.length ? ' …' : ''}
+                      </p>
+                    )}
+                    {item.kind === 'marker' && (
+                      <p className="muted">
+                        原图标：
+                        {item.before === null || item.before === undefined
+                          ? '无'
+                          : markerLabel(item.category as MarkerCategory, item.before)}
+                      </p>
+                    )}
+                    {(item.kind === 'text' || item.kind === 'add') && (
+                      <textarea
+                        rows={2}
+                        value={items[index]?.text ?? item.after ?? ''}
+                        onChange={(event) =>
+                          setDrafts((current) => ({
+                            ...current,
+                            [proposal.id]: items.map((entry, position) =>
+                              position === index ? { ...entry, text: event.target.value } : entry,
+                            ),
+                          }))
+                        }
+                      />
+                    )}
                   </li>
                 ))}
               </ul>
@@ -656,8 +874,62 @@ export function AgentConnections({
                   ? '已过期'
                   : '已撤销'}
             </p>
+            <p className="muted">
+              写入：{writePolicySummary(connection.writePolicy)} · 今日自动写入{' '}
+              {connection.writeUsage.usedNodes} /{' '}
+              {connection.writeLimits.dailyNodes === null
+                ? '不限'
+                : connection.writeLimits.dailyNodes}{' '}
+              节点
+            </p>
             {connection.status === 'active' &&
-              (pendingRevoke === connection.id ? (
+              (editingId === connection.id ? (
+                <div className="agent-connection-settings">
+                  <p className="field-label">编辑写操作授权</p>
+                  <WritePolicyEditor
+                    value={editPolicy}
+                    onChange={setEditPolicy}
+                    prefix="编辑连接："
+                  />
+                  {editPolicy.delete !== 'off' && (
+                    <p className="agent-warning">
+                      删除会移除任意非根节点及其整棵子树，不进入回收站，只能靠历史版本恢复。
+                    </p>
+                  )}
+                  <div className="agent-row">
+                    <label className="field-label" htmlFor={`agent-edit-single-${connection.id}`}>
+                      单次最多节点数
+                    </label>
+                    <input
+                      id={`agent-edit-single-${connection.id}`}
+                      inputMode="numeric"
+                      placeholder="留空 = 不限"
+                      value={editSingleLimit}
+                      onChange={(event) => setEditSingleLimit(event.target.value)}
+                    />
+                    <label className="field-label" htmlFor={`agent-edit-daily-${connection.id}`}>
+                      每日最多节点数
+                    </label>
+                    <input
+                      id={`agent-edit-daily-${connection.id}`}
+                      inputMode="numeric"
+                      placeholder="留空 = 不限"
+                      value={editDailyLimit}
+                      onChange={(event) => setEditDailyLimit(event.target.value)}
+                    />
+                  </div>
+                  <div className="button-row">
+                    <button
+                      className="primary"
+                      disabled={!csrf}
+                      onClick={() => void saveConnectionSettings(connection)}
+                    >
+                      保存设置
+                    </button>
+                    <button onClick={() => setEditingId('')}>取消</button>
+                  </div>
+                </div>
+              ) : pendingRevoke === connection.id ? (
                 <div className="button-row">
                   <button
                     className="danger"
@@ -670,6 +942,9 @@ export function AgentConnections({
                 </div>
               ) : (
                 <div className="button-row">
+                  <button disabled={!csrf} onClick={() => startEditConnection(connection)}>
+                    编辑设置
+                  </button>
                   <button onClick={() => setPendingRevoke(connection.id)}>撤销连接</button>
                 </div>
               ))}

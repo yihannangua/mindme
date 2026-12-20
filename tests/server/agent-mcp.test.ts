@@ -172,6 +172,7 @@ describe('MCP stdio 薄适配器', () => {
     expect(tools.map((tool) => tool.name).sort()).toEqual([
       'mindme_get_map_batch',
       'mindme_get_map_outline',
+      'mindme_get_marker_catalog',
       'mindme_get_subtree',
       'mindme_list_maps',
       'mindme_propose_changes',
@@ -250,4 +251,34 @@ describe('MCP stdio 薄适配器', () => {
     expect((result as { isError?: boolean }).isError).toBe(true)
     expect(JSON.parse(textOf(result)).code).toBe('UNAUTHORIZED')
   })
+
+  it('MCP 可读取图标目录并按 auto 策略直接新增节点', async () => {
+    const { config, connect, maps } = await fixture()
+    const created = await connect({
+      mapIds: [maps.mapA],
+      writePolicy: { text: 'off', add: 'auto', delete: 'off', move: 'off', marker: 'off' },
+    })
+    expect(created.status).toBe(201)
+    const bundle = await bundleAdapter(await mkdtemp(join(tmpdir(), 'mindme-mcp-bundle-')))
+    const client = await openClient(bundle, adapterEnv(config, created.body.credential))
+
+    const catalog = await client.callTool({ name: 'mindme_get_marker_catalog', arguments: {} })
+    expect((catalog as { isError?: boolean }).isError).toBeFalsy()
+    const catalogBody = JSON.parse(textOf(catalog))
+    expect(catalogBody.data.totalValues).toBe(93)
+    expect(catalogBody.data.categories).toHaveLength(9)
+
+    const applied = await client.callTool({
+      name: 'mindme_propose_changes',
+      arguments: {
+        mapId: maps.mapA,
+        summary: 'MCP 自动新增',
+        ops: [{ type: 'add', parentId: maps.rootA, text: 'MCP 自动节点' }],
+      },
+    })
+    expect((applied as { isError?: boolean }).isError).toBeFalsy()
+    const appliedBody = JSON.parse(textOf(applied))
+    expect(appliedBody.status).toBe('applied')
+    expect(appliedBody.addedNodeIds).toHaveLength(1)
+  }, 20000)
 })

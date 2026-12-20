@@ -2523,6 +2523,42 @@ button.primary:hover {
   color: #5c6d78;
   margin: 4px 0 12px;
 }
+.agent-policy-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 8px 10px;
+  margin: 4px 0 12px;
+}
+.agent-policy-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: #5c6d78;
+}
+.agent-policy-item select {
+  margin-bottom: 0;
+}
+.agent-warning {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border-left: 3px solid #d99a2b;
+  background: #fff8e8;
+  font-size: 12px;
+  color: #7a5515;
+}
+.agent-marker-help {
+  margin: 8px 0 12px;
+  font-size: 12px;
+}
+.agent-marker-help summary {
+  cursor: pointer;
+}
+.agent-connection-settings {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+}
 .agent-map-list {
   display: flex;
   flex-wrap: wrap;
