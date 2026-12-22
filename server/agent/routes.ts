@@ -1,6 +1,7 @@
 import { json, readJson } from '../../workers/api/http'
 import type { Session } from '../../workers/auth/session'
 import type { AgentService, AgentHttpResult } from './service'
+import { handleAgentMcpRequest } from './mcp-http'
 
 /** 树形提案展开后最多 500 个新增节点，审批页回传 ops 也需要更大的请求体。 */
 const MAX_BODY = 256 * 1024
@@ -38,6 +39,30 @@ export class AgentHttp {
         return json({ error: '请求格式不合法或超过容量上限' }, 413)
       }
       return response(this.service.propose(auth.connection, body))
+    }
+    if (pathname === '/api/agent/mcp') {
+      if (request.method !== 'POST')
+        return json(
+          {
+            jsonrpc: '2.0',
+            error: { code: -32000, message: 'Method not allowed.' },
+            id: null,
+          },
+          405,
+          { Allow: 'POST' },
+        )
+      try {
+        return await handleAgentMcpRequest(this.service, request)
+      } catch {
+        return json(
+          {
+            jsonrpc: '2.0',
+            error: { code: -32603, message: 'MCP 请求处理失败' },
+            id: null,
+          },
+          500,
+        )
+      }
     }
     const status = pathname.match(/^\/api\/agent\/read-requests\/([^/]+)$/)
     if (status && request.method === 'GET')

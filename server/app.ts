@@ -312,6 +312,7 @@ export function createMindmeServer(
     if (
       pathname === '/api/agent/read' ||
       pathname === '/api/agent/propose' ||
+      pathname === '/api/agent/mcp' ||
       pathname.startsWith('/api/agent/read-requests/')
     )
       return config.agentReadonly ? agentHttp.machine(request) : json({ error: '接口不存在' }, 404)

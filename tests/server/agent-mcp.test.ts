@@ -5,9 +5,11 @@ import { join, resolve } from 'node:path'
 import { build } from 'esbuild'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { createMindmeServer } from '../../server/app'
 import { configFromEnv } from '../../server/config'
 import { createMap, makeNode } from '../../src/domain/model'
+import { loadState } from '../../shared/state'
 import { emptySpace, type Space } from '../../src/domain/types'
 import { operation, ctx } from '../helpers'
 
@@ -148,6 +150,18 @@ async function openClient(bundle: string, env: Record<string, string>) {
     stderr: 'pipe',
   })
   const client = new Client({ name: 'mindme-test-client', version: '1.0.0' })
+  await client.connect(transport)
+  cleanup.push(async () => {
+    await client.close().catch(() => undefined)
+  })
+  return client
+}
+
+async function openHttpClient(origin: string, token: string) {
+  const transport = new StreamableHTTPClientTransport(new URL(`${origin}/api/agent/mcp`), {
+    requestInit: { headers: { Authorization: `Bearer ${token}` } },
+  })
+  const client = new Client({ name: 'mindme-http-test-client', version: '1.0.0' })
   await client.connect(transport)
   cleanup.push(async () => {
     await client.close().catch(() => undefined)
@@ -322,5 +336,177 @@ describe('MCP stdio 薄适配器', () => {
     expect(
       proposals.proposals.some((proposal: { id: string }) => proposal.id === body.proposalId),
     ).toBe(true)
+  }, 20000)
+})
+
+describe('MCP Streamable HTTP 入口', () => {
+  it('入口要求独立 bearer 凭据，且只接受 POST', async () => {
+    const { config, connect, maps } = await fixture()
+    const created = await connect({ mapIds: [maps.mapA] })
+    const url = `${config.origin}/api/agent/mcp`
+    const initialize = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: {
+        protocolVersion: '2025-06-18',
+        capabilities: {},
+        clientInfo: { name: 'http-auth-test', version: '1.0.0' },
+      },
+    })
+    const headers = (extra: Record<string, string> = {}) => ({
+      accept: 'application/json, text/event-stream',
+      'content-type': 'application/json',
+      ...extra,
+    })
+    expect(
+      (await fetch(url, { method: 'POST', headers: headers(), body: initialize })).status,
+    ).toBe(401)
+    expect(
+      (
+        await fetch(url, {
+          method: 'POST',
+          headers: headers({ authorization: 'Bearer mmr_invalid_token' }),
+          body: initialize,
+        })
+      ).status,
+    ).toBe(401)
+    const getResponse = await fetch(url, {
+      method: 'GET',
+      headers: {
+        authorization: `Bearer ${created.body.credential}`,
+        accept: 'text/event-stream',
+      },
+    })
+    expect(getResponse.status).toBe(405)
+    expect(getResponse.headers.get('allow')).toBe('POST')
+    const initialized = await fetch(url, {
+      method: 'POST',
+      headers: headers({ authorization: `Bearer ${created.body.credential}` }),
+      body: initialize,
+    })
+    expect(initialized.status).toBe(200)
+    expect(initialized.headers.get('content-type')).toContain('application/json')
+    expect(initialized.headers.get('cache-control')).toBe('no-store')
+    expect(
+      ((await initialized.json()) as { result: { serverInfo: { name: string } } }).result.serverInfo
+        .name,
+    ).toBe('mindme-readonly')
+  })
+
+  it('官方 MCP 客户端可通过 Streamable HTTP 完成握手、列工具与范围隔离读取', async () => {
+    const { config, connect, maps } = await fixture()
+    const created = await connect({ mapIds: [maps.mapA] })
+    const client = await openHttpClient(config.origin, created.body.credential)
+
+    const { tools } = await client.listTools()
+    expect(tools.map((tool) => tool.name).sort()).toEqual([
+      'mindme_get_map_batch',
+      'mindme_get_map_outline',
+      'mindme_get_marker_catalog',
+      'mindme_get_subtree',
+      'mindme_list_maps',
+      'mindme_propose_changes',
+      'mindme_propose_new_map',
+      'mindme_search_nodes',
+    ])
+    const listResult = await client.callTool({ name: 'mindme_list_maps', arguments: {} })
+    expect((listResult as { isError?: boolean }).isError).toBeFalsy()
+    const list = JSON.parse(textOf(listResult))
+    expect(list.source).toBe('server-synced')
+    expect(list.data.maps.map((map: { id: string }) => map.id)).toEqual([maps.mapA])
+    expect(textOf(listResult)).not.toContain('脑图乙')
+
+    const forbidden = await client.callTool({
+      name: 'mindme_get_subtree',
+      arguments: { mapId: maps.mapB, nodeId: maps.rootB },
+    })
+    expect((forbidden as { isError?: boolean }).isError).toBe(true)
+    expect(JSON.parse(textOf(forbidden)).code).toBe('NOT_FOUND')
+  })
+
+  it('Streamable HTTP 确认型读取经 Mindme 批准后返回内容', async () => {
+    const { config, connect, maps, post } = await fixture()
+    const created = await connect({ mapIds: [maps.mapA], confirmMode: 'confirm' })
+    const client = await openHttpClient(config.origin, created.body.credential)
+    const pending = client.callTool({
+      name: 'mindme_get_subtree',
+      arguments: { mapId: maps.mapA, nodeId: maps.rootA, depth: 1 },
+    })
+    let approvalId: string | null = null
+    for (let attempt = 0; attempt < 40 && !approvalId; attempt++) {
+      await sleep(100)
+      const approvals = (await (
+        await fetch(`${config.origin}/api/agent/approvals`, {
+          headers: { cookie: created.auth.cookie },
+        })
+      ).json()) as { approvals: { id: string }[] }
+      if (approvals.approvals.length) approvalId = approvals.approvals[0].id
+    }
+    expect(approvalId).toBeTruthy()
+    const decision = await post(
+      `/api/agent/approvals/${approvalId}/decision`,
+      { decision: 'once' },
+      created.auth,
+    )
+    expect(decision.status).toBe(200)
+    const result = await pending
+    expect((result as { isError?: boolean }).isError).toBeFalsy()
+    const body = JSON.parse(textOf(result))
+    expect(body.data.nodes.length).toBeGreaterThan(1)
+    expect(body.data.nodes.some((node: { text: string }) => node.text === '预算计划')).toBe(true)
+  }, 20000)
+
+  it('Streamable HTTP 可提交写入并自动应用，沿用同一连接与审计', async () => {
+    const { app, config, request, connect, maps } = await fixture()
+    const created = await connect({
+      mapIds: [maps.mapA],
+      writePolicy: { add: 'auto' },
+      allowCreateMap: true,
+    })
+    const client = await openHttpClient(config.origin, created.body.credential)
+    const result = await client.callTool({
+      name: 'mindme_propose_changes',
+      arguments: {
+        mapId: maps.mapA,
+        summary: 'HTTP MCP 自动写入',
+        ops: [{ type: 'add', parentId: maps.rootA, text: 'HTTP 新节点' }],
+      },
+    })
+    expect((result as { isError?: boolean }).isError).toBeFalsy()
+    const body = JSON.parse(textOf(result))
+    expect(body.status).toBe('applied')
+    expect(body.addedNodeIds).toHaveLength(1)
+    const map = loadState(app.database.sql).space.maps[maps.mapA]
+    expect(Object.values(map.nodes).some((node) => node.text === 'HTTP 新节点')).toBe(true)
+    const log = (await (
+      await request('/api/agent/access-log', { headers: { cookie: created.auth.cookie } })
+    ).json()) as { entries: { action: string }[] }
+    expect(log.entries.some((entry) => entry.action === 'mindme_auto_write')).toBe(true)
+
+    const createResult = await client.callTool({
+      name: 'mindme_propose_new_map',
+      arguments: { title: 'HTTP 新脑图', nodes: [] },
+    })
+    expect((createResult as { isError?: boolean }).isError).toBeFalsy()
+    const createdBody = JSON.parse(textOf(createResult))
+    expect(createdBody.kind).toBe('create_map')
+    expect(createdBody.status).toBe('pending')
+  })
+
+  it('同一连接的 stdio 适配器与 Streamable HTTP 入口可并存', async () => {
+    const { config, connect, maps } = await fixture()
+    const created = await connect({ mapIds: [maps.mapA] })
+    const bundle = await bundleAdapter(await mkdtemp(join(tmpdir(), 'mindme-mcp-http-coexist-')))
+    const stdio = await openClient(bundle, adapterEnv(config, created.body.credential))
+    const httpClient = await openHttpClient(config.origin, created.body.credential)
+    const stdioResult = await stdio.callTool({ name: 'mindme_list_maps', arguments: {} })
+    const httpResult = await httpClient.callTool({ name: 'mindme_list_maps', arguments: {} })
+    expect(JSON.parse(textOf(stdioResult)).data.maps.map((map: { id: string }) => map.id)).toEqual([
+      maps.mapA,
+    ])
+    expect(JSON.parse(textOf(httpResult)).data.maps.map((map: { id: string }) => map.id)).toEqual([
+      maps.mapA,
+    ])
   }, 20000)
 })

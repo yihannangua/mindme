@@ -83,6 +83,8 @@ npm run build:server
 MINDME_AGENT_URL=http://127.0.0.1:3180 MINDME_AGENT_TOKEN=mmr_... npm run agent:mcp
 ```
 
+除本机 stdio 适配器外，自托管服务端还在 `/api/agent/mcp` 提供标准 MCP Streamable HTTP 入口。支持该传输的客户端可直接填写服务端 URL（本机为 `http://127.0.0.1:3180/api/agent/mcp`，远程为 `https://你的域名/api/agent/mcp`），并在请求头携带 `Authorization: Bearer mmr_…`，不需要在每台客户端上安装 Node 或适配器。它与 stdio 共用同一连接凭据、授权范围、读取确认、五类写入授权、分支写入范围、限额和审计。入口只接受 POST JSON-RPC（JSON 响应、无会话 ID），GET 返回 405，不提供常驻 SSE；请经 HTTPS 反向代理暴露，默认不发送 CORS 头，跨域浏览器客户端需由代理显式允许同源来源。现有 stdio 适配器继续可用，两种接入可以并存。
+
 `mindme_propose_changes` 支持五类写操作：`add` 挂到已有父节点，`text` 修改已有节点文字，`add_tree` 用 `parentId` 加递归的 `nodes: [{ text, children? }]` 一次提交一整棵树（同级按数组顺序），`delete` 删除一个非根节点及其整棵子树，`move` 用 `{ nodeId, parentId, index }` 改父节点并设置最终同级位置（0 起，不含画布自由坐标），`marker` 用 `{ nodeId, category, value }` 设置/替换图标（`value: null` 清除）。连接把某类操作设为「自动」时，纯自动的请求直接应用并返回 `applied`；否则生成待确认提案。
 
 图标必须先通过 MCP 工具 `mindme_get_marker_catalog` 获取当前目录（9 类 93 个可见值、中文标签、用法与版本），再使用其中的 `category` 和 `value`。目录由共享的 `MARKERS` 与标签数据生成，不另维护一份手工清单。单份确认型提案最多新增 500 个节点、树最多 32 层。
