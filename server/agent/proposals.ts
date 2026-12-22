@@ -24,7 +24,7 @@ import { loadState } from '../../shared/state'
 import { isValidWritableMarker } from '../../shared/marker-catalog'
 import type { ServerState } from '../../src/sync/protocol'
 import type { PersonalSpace } from '../space'
-import type { AgentProposalRecord } from './store'
+import type { AgentProposalRecord, AgentWriteScope } from './store'
 
 /** 提案可包含新增/修改文字/删除/移动/图标；每个操作是否自动由连接策略决定。 */
 export const PROPOSAL_LIMITS = {
@@ -391,6 +391,92 @@ export interface CreateMapProposalDraft {
   title: string
   summary: string
   ops: ProposalOp[]
+}
+
+/** 当前树中从根到父节点的稳定 ID 链；节点不存在或结构异常时返回 null。 */
+export function writeScopeAncestors(map: MindMap, nodeId: string): string[] | null {
+  const node = map.nodes[nodeId]
+  if (!node) return null
+  const seen = new Set<string>([nodeId])
+  const ancestors: string[] = []
+  let parentId = node.parentId
+  while (parentId !== null) {
+    if (seen.has(parentId)) return null
+    const parent = map.nodes[parentId]
+    if (!parent) return null
+    seen.add(parentId)
+    ancestors.push(parentId)
+    parentId = parent.parentId
+  }
+  return ancestors.reverse()
+}
+
+/**
+ * 授权分支根是否被移动到别处（或已不存在）：按稳定节点 ID 找回锚点，再比较授权时记录的祖先 ID 链。
+ * 任一分支失效时整个连接暂停五类写入，直到用户在 Mindme 确认新位置或重新选择分支。
+ */
+export function writeScopePaused(state: ServerState, scope: AgentWriteScope): boolean {
+  if (scope.mode !== 'branch') return false
+  if (scope.branches.length === 0) return true
+  return scope.branches.some((branch) => {
+    const map = state.space.maps[branch.mapId]
+    if (!map || map.deletedAt !== null) return true
+    const ancestors = writeScopeAncestors(map, branch.nodeId)
+    if (!ancestors || ancestors.length !== branch.ancestors.length) return true
+    return ancestors.some((id, index) => id !== branch.ancestors[index])
+  })
+}
+
+export interface WriteScopeFailure {
+  code: 'WRITE_SCOPE_PAUSED' | 'WRITE_SCOPE_VIOLATION'
+  message: string
+}
+
+/**
+ * 校验一次五类写入是否越出分支写入范围。新增看父节点（含同提案新建的父节点），
+ * 文字/图标/删除看目标节点，移动要求源节点与目标父节点都在范围内。
+ */
+export function writeScopeFailure(
+  state: ServerState,
+  scope: AgentWriteScope,
+  mapId: string,
+  ops: ProposalOp[],
+): WriteScopeFailure | null {
+  if (scope.mode !== 'branch') return null
+  if (writeScopePaused(state, scope))
+    return {
+      code: 'WRITE_SCOPE_PAUSED',
+      message: '授权分支的位置已变化，写入已暂停；请在 Mindme 的 Agent 连接设置中确认后恢复',
+    }
+  const map = state.space.maps[mapId]
+  if (!map || map.deletedAt !== null) return null
+  const allowed = new Set<string>()
+  for (const branch of scope.branches)
+    if (branch.mapId === mapId && map.nodes[branch.nodeId])
+      for (const nodeId of subtree(map, branch.nodeId)) allowed.add(nodeId)
+  const fresh = new Set<string>()
+  for (const op of ops) {
+    if (op.type === 'add') {
+      if (!allowed.has(op.parentId) && !fresh.has(op.parentId))
+        return { code: 'WRITE_SCOPE_VIOLATION', message: '新增节点只能放在授权写入分支内' }
+      if (op.nodeId) fresh.add(op.nodeId)
+      continue
+    }
+    if (op.type === 'move') {
+      if (!allowed.has(op.nodeId))
+        return { code: 'WRITE_SCOPE_VIOLATION', message: '移动的节点不在授权写入分支内' }
+      // 同一父节点内调整顺序不改变成员资格；分支根也可在原子层重排。
+      if (op.parentId !== op.fromParentId && !allowed.has(op.parentId))
+        return {
+          code: 'WRITE_SCOPE_VIOLATION',
+          message: '不能把节点移出授权写入分支范围',
+        }
+      continue
+    }
+    if (!allowed.has(op.nodeId))
+      return { code: 'WRITE_SCOPE_VIOLATION', message: '操作目标不在授权写入分支范围内' }
+  }
+  return null
 }
 
 /**

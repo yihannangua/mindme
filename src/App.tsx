@@ -1972,7 +1972,7 @@ export default function App() {
         <AgentConnections
           close={() => setDialog('')}
           csrf={session?.csrf ?? ''}
-          maps={maps.map((map) => ({ id: map.id, title: map.title }))}
+          maps={maps}
           notify={notify}
           enabled={session?.agentReadonly === true}
         />

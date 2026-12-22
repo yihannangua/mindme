@@ -20,6 +20,19 @@ export interface AgentWriteConfig {
   limits: AgentWriteLimits
 }
 
+/** 写入范围：整图（默认），或只允许所选分支根及其后代。读取范围不受影响。 */
+export type AgentWriteScopeMode = 'all' | 'branch'
+export interface AgentWriteScopeBranch {
+  mapId: string
+  nodeId: string
+  /** 授权/上次确认时的祖先节点 ID 链（根到父）；位置变化后连接暂停写入，等待人工确认。 */
+  ancestors: string[]
+}
+export interface AgentWriteScope {
+  mode: AgentWriteScopeMode
+  branches: AgentWriteScopeBranch[]
+}
+
 export const AGENT_WRITE_OPERATIONS: readonly AgentWriteOperation[] = [
   'text',
   'add',
@@ -91,6 +104,59 @@ export function readWriteConfig(
   }
 }
 
+/**
+ * 读取新版的写入范围列。旧连接没有该列（null）时按「整图」处理。
+ * 数据损坏时失败关闭（branch + 空分支 → 写入暂停），不静默扩大权限。
+ */
+function readStoredWriteScope(
+  raw: string | null | undefined,
+): { scope: AgentWriteScope; config?: AgentWriteConfig } | null {
+  if (raw === null || raw === undefined || raw === '') return null
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    if (!parsed || typeof parsed !== 'object') return null
+    if (parsed.mode === 'all') return { scope: { mode: 'all', branches: [] } }
+    if (parsed.mode !== 'branch' || !Array.isArray(parsed.branches)) return null
+    const branches: AgentWriteScopeBranch[] = []
+    for (const candidate of parsed.branches) {
+      if (!candidate || typeof candidate !== 'object') return null
+      const branch = candidate as Record<string, unknown>
+      if (
+        typeof branch.mapId !== 'string' ||
+        typeof branch.nodeId !== 'string' ||
+        !Array.isArray(branch.ancestors) ||
+        !branch.ancestors.every((id) => typeof id === 'string')
+      )
+        return null
+      branches.push({
+        mapId: branch.mapId,
+        nodeId: branch.nodeId,
+        ancestors: branch.ancestors as string[],
+      })
+    }
+    const config =
+      parsed.config && typeof parsed.config === 'object'
+        ? readWriteConfig(JSON.stringify(parsed.config), [])
+        : undefined
+    return { scope: { mode: 'branch', branches }, config }
+  } catch {
+    return null
+  }
+}
+
+/** 分支范围下实际写配置保存在 write_scope；write_config 写安全关闭值，防旧版本回滚后忽略分支范围。 */
+function serializedWriteSettings(config: AgentWriteConfig, scope: AgentWriteScope) {
+  if (scope.mode === 'all')
+    return {
+      writeConfig: JSON.stringify(config),
+      writeScope: JSON.stringify({ mode: 'all', branches: [] }),
+    }
+  return {
+    writeConfig: JSON.stringify({ policy: offWritePolicy(), limits: config.limits }),
+    writeScope: JSON.stringify({ mode: 'branch', branches: scope.branches, config }),
+  }
+}
+
 /** 按服务器时区 CST（Asia/Shanghai，无夏令时）计算 UTC 日期串。 */
 export const agentWriteDay = (now: number) =>
   new Date(now + 8 * 3600 * 1000).toISOString().slice(0, 10)
@@ -120,6 +186,7 @@ export interface AgentConnection {
   permissions: AgentPermission[]
   writePolicy: AgentWritePolicy
   writeLimits: AgentWriteLimits
+  writeScope: AgentWriteScope
   mapIds: string[]
   createdAt: number
   expiresAt: number | null
@@ -194,7 +261,8 @@ const schema = `CREATE TABLE IF NOT EXISTS agent_connections (
   revoked_at INTEGER,
   auth_gen INTEGER NOT NULL DEFAULT 0,
   token_hash TEXT NOT NULL UNIQUE,
-  write_config TEXT
+  write_config TEXT,
+  write_scope TEXT
 );
 CREATE TABLE IF NOT EXISTS agent_scope_maps (
   connection_id TEXT NOT NULL,
@@ -297,6 +365,7 @@ interface ConnectionRow extends RowBase {
   revoked_at: number | null
   auth_gen: number
   write_config: string | null
+  write_scope: string | null
 }
 
 interface RequestRow extends RowBase {
@@ -425,6 +494,7 @@ export class AgentStore {
           this.database.sql.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`)
       }
       ensureColumn('agent_connections', 'write_config', 'TEXT')
+      ensureColumn('agent_connections', 'write_scope', 'TEXT')
       ensureColumn('agent_connections', 'allow_create_map', 'INTEGER NOT NULL DEFAULT 0')
       ensureColumn('agent_access', 'affected_nodes', 'INTEGER')
       ensureColumn('agent_proposals', 'conflict_reason', 'TEXT')
@@ -497,7 +567,17 @@ export class AgentStore {
   }
   private connectionFrom(row: ConnectionRow, mapIds: string[]): AgentConnection {
     const permissions = JSON.parse(row.permissions) as AgentPermission[]
-    const writeConfig = readWriteConfig(row.write_config, permissions)
+    const baseWriteConfig = readWriteConfig(row.write_config, permissions)
+    const storedScope = readStoredWriteScope(row.write_scope)
+    const writeScope: AgentWriteScope = storedScope
+      ? storedScope.scope
+      : row.write_scope
+        ? { mode: 'branch', branches: [] }
+        : { mode: 'all', branches: [] }
+    const writeConfig =
+      writeScope.mode === 'branch'
+        ? (storedScope?.config ?? { policy: offWritePolicy(), limits: baseWriteConfig.limits })
+        : baseWriteConfig
     return {
       id: row.id,
       subject: row.subject,
@@ -509,6 +589,7 @@ export class AgentStore {
       permissions,
       writePolicy: writeConfig.policy,
       writeLimits: writeConfig.limits,
+      writeScope,
       mapIds,
       createdAt: row.created_at,
       expiresAt: row.expires_at,
@@ -953,8 +1034,8 @@ export class AgentStore {
     )
     return true
   }
-  /** 编辑连接设置：写策略和限额立即生效；不更换 token。 */
-  setWriteConfig(id: string, config: AgentWriteConfig) {
+  /** 新连接初始化、或编辑连接：写配置与写入范围一起保存；不更换 token。 */
+  setWriteSettings(id: string, config: AgentWriteConfig, writeScope: AgentWriteScope) {
     const row = this.database.sql
       .exec<{ permissions: string }>('SELECT permissions FROM agent_connections WHERE id=?', id)
       .toArray()[0]
@@ -963,9 +1044,11 @@ export class AgentStore {
     const next: AgentPermission[] = current.includes('read') ? ['read'] : []
     // 兼容回滚到只认识 write 的旧版本：仅在 text/add 仍被允许时保留旧 write 标记。
     if (config.policy.text !== 'off' || config.policy.add !== 'off') next.push('write')
+    const stored = serializedWriteSettings(config, writeScope)
     this.database.sql.exec(
-      'UPDATE agent_connections SET write_config=?, permissions=?, auth_gen=auth_gen+1 WHERE id=?',
-      JSON.stringify(config),
+      'UPDATE agent_connections SET write_config=?, write_scope=?, permissions=?, auth_gen=auth_gen+1 WHERE id=?',
+      stored.writeConfig,
+      stored.writeScope,
       JSON.stringify(next),
       id,
     )
@@ -986,6 +1069,7 @@ export class AgentStore {
       allowCreateMap: boolean
       expiresAt: number | null
       writeConfig: AgentWriteConfig
+      writeScope: AgentWriteScope
     },
     now: number,
   ): {
@@ -996,6 +1080,7 @@ export class AgentStore {
     expiryChanged: boolean
     writeChanged: boolean
     createMapChanged: boolean
+    writeScopeChanged: boolean
   } | null {
     return this.database.transaction(() => {
       const before = this.getConnection(id)
@@ -1007,13 +1092,26 @@ export class AgentStore {
         before.scopeMode !== next.scopeMode || (next.scopeMode === 'specific' && !sameMaps)
       const confirmChanged = before.confirmMode !== next.confirmMode
       const createMapChanged = before.allowCreateMap !== next.allowCreateMap
+      const scopeKey = (scope: AgentWriteScope) =>
+        scope.mode === 'all'
+          ? 'all'
+          : `branch:${scope.branches
+              .map((branch) => `${branch.mapId}:${branch.nodeId}`)
+              .sort()
+              .join(',')}`
+      const writeScopeChanged = scopeKey(before.writeScope) !== scopeKey(next.writeScope)
       const expiryChanged = before.expiresAt !== next.expiresAt
       const writeChanged =
         JSON.stringify(before.writePolicy) !== JSON.stringify(next.writeConfig.policy) ||
         before.writeLimits.singleNodes !== next.writeConfig.limits.singleNodes ||
         before.writeLimits.dailyNodes !== next.writeConfig.limits.dailyNodes
       const changed =
-        scopeChanged || confirmChanged || createMapChanged || expiryChanged || writeChanged
+        scopeChanged ||
+        confirmChanged ||
+        createMapChanged ||
+        expiryChanged ||
+        writeChanged ||
+        writeScopeChanged
       if (!changed)
         return {
           connection: before,
@@ -1023,18 +1121,21 @@ export class AgentStore {
           expiryChanged: false,
           writeChanged: false,
           createMapChanged: false,
+          writeScopeChanged: false,
         }
       const permissions: AgentPermission[] = before.permissions.includes('read') ? ['read'] : []
       // 兼容回滚到只认识 write 的旧版本：仅在 text/add 仍被允许时保留旧 write 标记。
       if (next.writeConfig.policy.text !== 'off' || next.writeConfig.policy.add !== 'off')
         permissions.push('write')
+      const stored = serializedWriteSettings(next.writeConfig, next.writeScope)
       this.database.sql.exec(
-        'UPDATE agent_connections SET scope_mode=?, confirm_mode=?, allow_create_map=?, expires_at=?, write_config=?, permissions=?, auth_gen=auth_gen+1 WHERE id=?',
+        'UPDATE agent_connections SET scope_mode=?, confirm_mode=?, allow_create_map=?, expires_at=?, write_config=?, write_scope=?, permissions=?, auth_gen=auth_gen+1 WHERE id=?',
         next.scopeMode,
         next.confirmMode,
         next.allowCreateMap ? 1 : 0,
         next.expiresAt,
-        JSON.stringify(next.writeConfig),
+        stored.writeConfig,
+        stored.writeScope,
         JSON.stringify(permissions),
         id,
       )
@@ -1081,8 +1182,28 @@ export class AgentStore {
         expiryChanged,
         writeChanged,
         createMapChanged,
+        writeScopeChanged,
       }
     })
+  }
+  /**
+   * 更新分支根节点的位置基线：用户确认新位置、或该连接自己的合法移动成功后调用。
+   * 不改变写入范围选择、写策略，也不提升 auth_gen（不影响读取游标）。
+   */
+  refreshWriteScopeAnchors(id: string, branches: AgentWriteScopeBranch[]) {
+    const connection = this.getConnection(id)
+    if (!connection || connection.writeScope.mode !== 'branch') return false
+    const stored = serializedWriteSettings(
+      { policy: connection.writePolicy, limits: connection.writeLimits },
+      { mode: 'branch', branches },
+    )
+    this.database.sql.exec(
+      'UPDATE agent_connections SET write_config=?, write_scope=? WHERE id=?',
+      stored.writeConfig,
+      stored.writeScope,
+      id,
+    )
+    return true
   }
   /** 创建脑图提案成功后，把新脑图加入指定范围连接的授权范围。 */
   addMapToScope(connectionId: string, mapId: string) {

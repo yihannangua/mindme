@@ -2,12 +2,18 @@ import { useCallback, useEffect, useState } from 'react'
 import { Copy, ShieldCheck, XCircle } from 'lucide-react'
 import { Dialog } from '../components/Dialog'
 import { markerCategoryLabel, markerLabel } from '../persistence/marker-usage'
-import type { MarkerCategory } from '../domain/types'
+import type { MarkerCategory, MindMap, MindNode } from '../domain/types'
 import { agentMarkerCatalog } from '../../shared/marker-catalog'
 
 type WriteOperation = 'text' | 'add' | 'delete' | 'move' | 'marker'
 type WriteMode = 'off' | 'confirm' | 'auto'
 type WritePolicy = Record<WriteOperation, WriteMode>
+type WriteScopeMode = 'all' | 'branch'
+type AgentMapOption = Pick<MindMap, 'id' | 'title' | 'rootId' | 'nodes'>
+interface WriteScopeBranch {
+  mapId: string
+  nodeId: string
+}
 interface WriteLimits {
   singleNodes: number | null
   dailyNodes: number | null
@@ -76,6 +82,153 @@ function WritePolicyEditor({
   )
 }
 
+function nodeTextPath(map: AgentMapOption, nodeId: string): string | null {
+  if (!map.nodes[nodeId]) return null
+  const parts: string[] = []
+  const seen = new Set<string>()
+  let node: MindNode | undefined = map.nodes[nodeId]
+  while (node && !seen.has(node.id)) {
+    seen.add(node.id)
+    parts.push(node.text)
+    node = node.parentId ? map.nodes[node.parentId] : undefined
+  }
+  return node ? null : parts.reverse().join(' / ')
+}
+
+function collectBranchOptions(maps: AgentMapOption[]) {
+  const options: { key: string; mapId: string; nodeId: string; path: string }[] = []
+  for (const map of maps) {
+    const visited = new Set<string>()
+    const walk = (nodeId: string, prefix: string[]) => {
+      const node = map.nodes[nodeId]
+      if (!node || visited.has(node.id)) return
+      visited.add(node.id)
+      const pieces = [...prefix, node.text]
+      options.push({
+        key: `${map.id}:${node.id}`,
+        mapId: map.id,
+        nodeId: node.id,
+        path: `${map.title} / ${pieces.join(' / ')}`,
+      })
+      for (const child of Object.values(map.nodes)
+        .filter((candidate) => candidate.parentId === node.id)
+        .sort((a, b) => a.order - b.order))
+        walk(child.id, pieces)
+    }
+    walk(map.rootId, [])
+  }
+  return options
+}
+
+function writeScopeBranchLabel(maps: AgentMapOption[], branch: WriteScopeBranch) {
+  const map = maps.find((candidate) => candidate.id === branch.mapId)
+  if (!map) return `${branch.mapId} / ${branch.nodeId}（脑图不可见）`
+  return `${map.title} / ${nodeTextPath(map, branch.nodeId) ?? `${branch.nodeId}（节点不可见）`}`
+}
+
+function WriteScopeFields({
+  maps,
+  scopeMapIds,
+  mode,
+  onModeChange,
+  branches,
+  onChange,
+  prefix,
+}: {
+  maps: AgentMapOption[]
+  /** null 表示全部脑图。 */
+  scopeMapIds: string[] | null
+  mode: WriteScopeMode
+  onModeChange: (mode: WriteScopeMode) => void
+  branches: WriteScopeBranch[]
+  onChange: (branches: WriteScopeBranch[]) => void
+  prefix: string
+}) {
+  const allowedMaps =
+    scopeMapIds === null ? maps : maps.filter((map) => scopeMapIds.includes(map.id))
+  const options = collectBranchOptions(allowedMaps)
+  const allowedIds = new Set(allowedMaps.map((map) => map.id))
+  const outsideCount = branches.filter((branch) => !allowedIds.has(branch.mapId)).length
+  const id = `write-scope-${prefix.replace(/[^a-zA-Z0-9_-]/g, '-')}`
+  return (
+    <>
+      <label className="field-label" htmlFor={id}>
+        {prefix}写入范围
+      </label>
+      <select
+        id={id}
+        aria-label={`${prefix}写入范围`}
+        value={mode}
+        onChange={(event) => onModeChange(event.target.value === 'branch' ? 'branch' : 'all')}
+      >
+        <option value="all">整图（授权脑图内任意节点）</option>
+        <option value="branch">指定分支（仅所选节点及其后代）</option>
+      </select>
+      <p className="muted small">
+        读取范围仍是授权的整张脑图；指定分支只限制五类写入。分支按稳定节点 ID 记录；若分支根节点在
+        Mindme 中被移动，写入会暂停，确认新位置后才恢复。
+      </p>
+      {mode === 'branch' && (
+        <>
+          <select
+            aria-label={`${prefix}添加写入分支`}
+            value=""
+            onChange={(event) => {
+              const option = options.find((candidate) => candidate.key === event.target.value)
+              if (!option) return
+              if (
+                branches.some(
+                  (branch) => branch.mapId === option.mapId && branch.nodeId === option.nodeId,
+                )
+              )
+                return
+              onChange([...branches, { mapId: option.mapId, nodeId: option.nodeId }])
+            }}
+          >
+            <option value="">选择要授权的写入分支…</option>
+            {options.map((option) => (
+              <option key={option.key} value={option.key}>
+                {option.path}
+              </option>
+            ))}
+          </select>
+          {branches.length === 0 && (
+            <p className="muted small">尚未选择写入分支；指定分支时必须至少选择一个。</p>
+          )}
+          {branches.length > 0 && (
+            <ul className="agent-branch-list" aria-label={`${prefix}已选写入分支`}>
+              {branches.map((branch) => (
+                <li key={`${branch.mapId}:${branch.nodeId}`}>
+                  <span>{writeScopeBranchLabel(maps, branch)}</span>{' '}
+                  <button
+                    type="button"
+                    aria-label={`移除写入分支 ${writeScopeBranchLabel(maps, branch)}`}
+                    onClick={() =>
+                      onChange(
+                        branches.filter(
+                          (candidate) =>
+                            candidate.mapId !== branch.mapId || candidate.nodeId !== branch.nodeId,
+                        ),
+                      )
+                    }
+                  >
+                    移除
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {outsideCount > 0 && (
+            <p className="agent-warning">
+              有 {outsideCount} 个已选分支不在当前授权脑图范围内；请移除它们，或调整授权范围。
+            </p>
+          )}
+        </>
+      )}
+    </>
+  )
+}
+
 interface ConnectionView {
   id: string
   name: string
@@ -87,6 +240,9 @@ interface ConnectionView {
   permissions: string[]
   writePolicy: WritePolicy
   writeLimits: WriteLimits
+  writeScopeMode: WriteScopeMode
+  writeScopeBranches: WriteScopeBranch[]
+  writeScopePaused: boolean
   writeUsage: { day: string; usedNodes: number }
   createdAt: number
   expiresAt: number | null
@@ -257,6 +413,7 @@ const actionLabels: Record<string, string> = {
   mindme_auto_write: '自动写入',
   connection_settings: '修改连接设置',
   mindme_propose_new_map: '提交创建脑图提案',
+  write_scope_confirm: '确认写入分支新位置',
 }
 
 const resultLabels: Record<AccessEntry['result'], string> = {
@@ -277,6 +434,11 @@ const date = (at: number) =>
   new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' }).format(at)
 const sameMapIds = (left: string[], right: string[]) =>
   left.length === right.length && left.every((id) => right.includes(id))
+const sameWriteScopeBranches = (left: WriteScopeBranch[], right: WriteScopeBranch[]) => {
+  if (left.length !== right.length) return false
+  const selected = new Set(right.map((branch) => `${branch.mapId}:${branch.nodeId}`))
+  return left.every((branch) => selected.has(`${branch.mapId}:${branch.nodeId}`))
+}
 
 async function request<T>(path: string, init: RequestInit = {}) {
   const response = await fetch(path, { credentials: 'same-origin', ...init })
@@ -295,7 +457,7 @@ export function AgentConnections({
 }: {
   close: () => void
   csrf: string
-  maps: { id: string; title: string }[]
+  maps: AgentMapOption[]
   notify: (text: string) => void
   enabled: boolean
 }) {
@@ -318,11 +480,15 @@ export function AgentConnections({
   const [acknowledged, setAcknowledged] = useState(false)
   const [writePolicy, setWritePolicy] = useState<WritePolicy>(emptyWritePolicy)
   const [allowCreateMap, setAllowCreateMap] = useState(false)
+  const [writeScopeMode, setWriteScopeMode] = useState<WriteScopeMode>('all')
+  const [writeScopeBranches, setWriteScopeBranches] = useState<WriteScopeBranch[]>([])
   const [singleLimit, setSingleLimit] = useState('500')
   const [dailyLimit, setDailyLimit] = useState('1000')
   const [editingId, setEditingId] = useState('')
   const [editPolicy, setEditPolicy] = useState<WritePolicy>(emptyWritePolicy)
   const [editAllowCreateMap, setEditAllowCreateMap] = useState(false)
+  const [editWriteScopeMode, setEditWriteScopeMode] = useState<WriteScopeMode>('all')
+  const [editWriteScopeBranches, setEditWriteScopeBranches] = useState<WriteScopeBranch[]>([])
   const [editSingleLimit, setEditSingleLimit] = useState('500')
   const [editDailyLimit, setEditDailyLimit] = useState('1000')
   const [editScopeMode, setEditScopeMode] = useState<'specific' | 'all'>('specific')
@@ -414,6 +580,8 @@ export function AgentConnections({
       if (scopeMode === 'specific' && selected.length === 0)
         throw new Error('请选择至少一张授权脑图')
       if (!acknowledged) throw new Error('请先确认内容可能发送到外部 Agent 或模型服务')
+      if (writeScopeMode === 'branch' && writeScopeBranches.length === 0)
+        throw new Error('指定分支写入范围至少选择一个分支')
       const created = await post('/api/agent/connections', {
         name: name.trim() || '外部 Agent 连接',
         clientType,
@@ -423,6 +591,8 @@ export function AgentConnections({
         expiresInDays: expiresInDays ? Number(expiresInDays) : null,
         acknowledgeExternal: acknowledged,
         allowCreateMap,
+        writeScopeMode,
+        writeScopeBranches: writeScopeMode === 'branch' ? writeScopeBranches : [],
         writePolicy,
         writeLimits: {
           singleNodes: parseLimitField(singleLimit),
@@ -435,6 +605,8 @@ export function AgentConnections({
       setSelected([])
       setAcknowledged(false)
       setAllowCreateMap(false)
+      setWriteScopeMode('all')
+      setWriteScopeBranches([])
       setWritePolicy(emptyWritePolicy())
       setSingleLimit('500')
       setDailyLimit('1000')
@@ -525,6 +697,8 @@ export function AgentConnections({
     setEditingId(connection.id)
     setEditPolicy({ ...connection.writePolicy })
     setEditAllowCreateMap(connection.allowCreateMap)
+    setEditWriteScopeMode(connection.writeScopeMode)
+    setEditWriteScopeBranches(connection.writeScopeBranches.map((branch) => ({ ...branch })))
     setEditSingleLimit(limitText(connection.writeLimits.singleNodes))
     setEditDailyLimit(limitText(connection.writeLimits.dailyNodes))
     setEditScopeMode(connection.scopeMode)
@@ -553,6 +727,15 @@ export function AgentConnections({
       if (editConfirmMode !== connection.confirmMode) payload.confirmMode = editConfirmMode
       if (editAllowCreateMap !== connection.allowCreateMap)
         payload.allowCreateMap = editAllowCreateMap
+      if (
+        editWriteScopeMode !== connection.writeScopeMode ||
+        !sameWriteScopeBranches(editWriteScopeBranches, connection.writeScopeBranches)
+      ) {
+        if (editWriteScopeMode === 'branch' && editWriteScopeBranches.length === 0)
+          throw new Error('指定分支写入范围至少选择一个分支')
+        payload.writeScopeMode = editWriteScopeMode
+        payload.writeScopeBranches = editWriteScopeMode === 'branch' ? editWriteScopeBranches : []
+      }
       if (editExpiry !== 'keep')
         payload.expiresInDays = editExpiry === 'never' ? null : Number(editExpiry)
       await post(`/api/agent/connections/${connection.id}/settings`, {
@@ -561,6 +744,11 @@ export function AgentConnections({
       setEditingId('')
       setPendingClear('')
     }, '已更新连接设置，立即生效；原凭据继续有效')
+
+  const confirmBranchPosition = (connection: ConnectionView) =>
+    run(async () => {
+      await post(`/api/agent/connections/${connection.id}/write-scope/confirm`, {})
+    }, '已确认授权分支的新位置，写入已恢复')
 
   const clearLog = (connectionId?: string) =>
     run(
@@ -701,6 +889,15 @@ export function AgentConnections({
           <option value="confirm">每次读取前在 Mindme 确认</option>
           <option value="direct">授权范围内直接读取</option>
         </select>
+        <WriteScopeFields
+          maps={maps}
+          scopeMapIds={scopeMode === 'all' ? null : selected}
+          mode={writeScopeMode}
+          onModeChange={setWriteScopeMode}
+          branches={writeScopeBranches}
+          onChange={setWriteScopeBranches}
+          prefix="创建连接："
+        />
         <label className="agent-check">
           <input
             type="checkbox"
@@ -986,6 +1183,24 @@ export function AgentConnections({
               节点
               {' · '}创建脑图：{connection.allowCreateMap ? '可提交提案（需确认）' : '不允许'}
             </p>
+            <p className="muted">
+              写入范围：
+              {connection.writeScopeMode === 'all'
+                ? '整图'
+                : connection.writeScopeBranches
+                    .map((branch) => writeScopeBranchLabel(maps, branch))
+                    .join('、') || '指定分支（未选择）'}
+            </p>
+            {connection.status === 'active' && connection.writeScopePaused && (
+              <div className="agent-warning">
+                <p>
+                  写入已暂停：授权分支根节点的位置已变化或节点已不存在。请确认新位置后恢复，或编辑写入范围重新选择。
+                </p>
+                <button disabled={!csrf} onClick={() => void confirmBranchPosition(connection)}>
+                  确认分支新位置并恢复写入
+                </button>
+              </div>
+            )}
             {connection.status === 'active' &&
               (editingId === connection.id ? (
                 <div className="agent-connection-settings">
@@ -1088,6 +1303,15 @@ export function AgentConnections({
                   <p className="muted small">
                     修改授权范围或读取确认方式会立即生效，并作废该连接待确认的读取和临时读取许可；超出新范围的待确认提案会转为冲突。原凭据继续有效。
                   </p>
+                  <WriteScopeFields
+                    maps={maps}
+                    scopeMapIds={editScopeMode === 'all' ? null : editMapIds}
+                    mode={editWriteScopeMode}
+                    onModeChange={setEditWriteScopeMode}
+                    branches={editWriteScopeBranches}
+                    onChange={setEditWriteScopeBranches}
+                    prefix="编辑连接："
+                  />
                   <label className="agent-check">
                     <input
                       type="checkbox"
