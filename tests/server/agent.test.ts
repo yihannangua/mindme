@@ -641,4 +641,324 @@ describe('外部 Agent 只读 MVP', () => {
       [maps.mapA, maps.mapB].sort(),
     )
   })
+
+  it('已建连接可编辑授权范围、读取确认方式与有效期，原凭据继续有效', async () => {
+    const { maps, request, connect, read, post } = await fixture()
+    const created = await connect({ mapIds: [maps.mapA], confirmMode: 'direct' })
+    const credential = created.body.credential as string
+    const connectionId = created.body.connection.id as string
+    const auth = created.auth
+    const update = (body: unknown) =>
+      post(`/api/agent/connections/${connectionId}/settings`, body, auth.cookie, auth.csrf)
+
+    const expanded = await update({
+      scopeMode: 'all',
+      mapIds: [],
+      confirmMode: 'confirm',
+      expiresInDays: 7,
+    })
+    expect(expanded.status).toBe(200)
+    const expandedBody = (await expanded.json()) as any
+    expect(expandedBody.connection).toMatchObject({
+      id: connectionId,
+      scopeMode: 'all',
+      mapIds: [],
+      confirmMode: 'confirm',
+      permissions: ['read'],
+    })
+    expect(expandedBody.connection.createdAt).toBe(created.body.connection.createdAt)
+    expect(expandedBody.connection.expiresAt - Date.now()).toBeGreaterThan(6 * 86400000)
+    expect(JSON.stringify(expandedBody)).not.toContain(credential)
+
+    const listRequest = {
+      apiVersion: 1,
+      requestId: 'req-edit-list-01',
+      action: 'mindme_list_maps',
+      params: {},
+    }
+    expect((await read(credential, listRequest)).status).toBe(202)
+    const approvals = (
+      (await (
+        await request('/api/agent/approvals', { headers: { cookie: auth.cookie } })
+      ).json()) as any
+    ).approvals
+    expect(approvals).toHaveLength(1)
+    const approved = await post(
+      `/api/agent/approvals/${approvals[0].id}/decision`,
+      { decision: 'once' },
+      auth.cookie,
+      auth.csrf,
+    )
+    expect(approved.status).toBe(200)
+    const listed = await read(credential, listRequest)
+    expect(listed.status).toBe(200)
+    const listedBody = await listed.json()
+    expect((listedBody.data.maps as { id: string }[]).map((map) => map.id).sort()).toEqual(
+      [maps.mapA, maps.mapB].sort(),
+    )
+
+    for (const invalid of [
+      { scopeMode: 'specific', mapIds: [] },
+      { scopeMode: 'all', mapIds: [maps.mapA] },
+      { scopeMode: 'specific', mapIds: ['no-such-map'] },
+      { confirmMode: 'sometimes' },
+      { expiresInDays: 0 },
+      { unknownField: true },
+    ])
+      expect((await update(invalid)).status).toBe(400)
+
+    const narrowed = await update({
+      scopeMode: 'specific',
+      mapIds: [maps.mapB],
+      confirmMode: 'direct',
+      expiresInDays: null,
+    })
+    expect(narrowed.status).toBe(200)
+    const narrowedBody = (await narrowed.json()) as any
+    expect(narrowedBody.connection).toMatchObject({
+      scopeMode: 'specific',
+      mapIds: [maps.mapB],
+      confirmMode: 'direct',
+      expiresAt: null,
+      permissions: ['read'],
+    })
+    const finalList = await read(credential, {
+      apiVersion: 1,
+      requestId: 'req-edit-list-02',
+      action: 'mindme_list_maps',
+      params: {},
+    })
+    expect(finalList.status).toBe(200)
+    const finalBody = await finalList.json()
+    expect((finalBody.data.maps as { id: string }[]).map((map) => map.id)).toEqual([maps.mapB])
+  })
+
+  it('缩小范围后待确认读取、临时许可和旧分页游标立即失效', async () => {
+    const { app, maps, request, connect, read, post } = await fixture()
+    const created = await connect({ scopeMode: 'all', mapIds: [], confirmMode: 'confirm' })
+    const credential = created.body.credential as string
+    const connectionId = created.body.connection.id as string
+    const auth = created.auth
+    const readMap = (requestId: string, mapId: string, nodeId: string) =>
+      read(credential, {
+        apiVersion: 1,
+        requestId,
+        action: 'mindme_get_subtree',
+        params: { mapId, nodeId },
+      })
+
+    expect((await readMap('req-scope-read-b1', maps.mapB, maps.rootB)).status).toBe(202)
+    expect((await readMap('req-scope-read-a1', maps.mapA, maps.rootA)).status).toBe(202)
+    const approvals = (
+      (await (
+        await request('/api/agent/approvals', { headers: { cookie: auth.cookie } })
+      ).json()) as any
+    ).approvals as any[]
+    const approvalA = approvals.find((item) => item.params.mapId === maps.mapA)
+    expect(
+      (
+        await post(
+          `/api/agent/approvals/${approvalA.id}/decision`,
+          {
+            decision: 'task',
+            mapIds: [maps.mapA],
+            actions: ['mindme_get_subtree'],
+            minutes: 15,
+          },
+          auth.cookie,
+          auth.csrf,
+        )
+      ).status,
+    ).toBe(200)
+    expect((await readMap('req-scope-read-a2', maps.mapA, maps.rootA)).status).toBe(200)
+
+    // 先取得分页游标，随后改范围应使旧游标失效。
+    const direct = await connect({ scopeMode: 'all', mapIds: [] })
+    const page1 = await read(direct.body.credential as string, {
+      apiVersion: 1,
+      requestId: 'req-scope-cursor-1',
+      action: 'mindme_list_maps',
+      params: { limit: 1 },
+    })
+    const page1Body = await page1.json()
+    expect(page1.status).toBe(200)
+    const cursor = page1Body.page.nextCursor as string
+    expect(cursor).toBeTruthy()
+    expect(
+      (
+        await post(
+          `/api/agent/connections/${direct.body.connection.id}/settings`,
+          { scopeMode: 'specific', mapIds: [maps.mapA] },
+          direct.auth.cookie,
+          direct.auth.csrf,
+        )
+      ).status,
+    ).toBe(200)
+    const stale = await read(direct.body.credential as string, {
+      apiVersion: 1,
+      requestId: 'req-scope-cursor-2',
+      action: 'mindme_list_maps',
+      params: { limit: 1, cursor },
+    })
+    expect(stale.status).toBe(409)
+    expect(((await stale.json()) as any).code).toBe('CURSOR_STALE')
+
+    expect(
+      (
+        await post(
+          `/api/agent/connections/${connectionId}/settings`,
+          { scopeMode: 'specific', mapIds: [maps.mapB] },
+          auth.cookie,
+          auth.csrf,
+        )
+      ).status,
+    ).toBe(200)
+    const afterApprovals = (
+      (await (
+        await request('/api/agent/approvals', { headers: { cookie: auth.cookie } })
+      ).json()) as any
+    ).approvals as any[]
+    expect(afterApprovals.filter((item) => item.connectionId === connectionId)).toHaveLength(0)
+    const permits = app.database.sql
+      .exec<{ count: number }>(
+        'SELECT COUNT(*) AS count FROM agent_permits WHERE connection_id=?',
+        connectionId,
+      )
+      .toArray()[0]
+    expect(permits.count).toBe(0)
+
+    expect((await readMap('req-scope-read-a3', maps.mapA, maps.rootA)).status).toBe(404)
+    expect((await readMap('req-scope-read-b2', maps.mapB, maps.rootB)).status).toBe(202)
+  })
+
+  it('缩小范围会把越界待确认提案转为冲突并保留范围内提案', async () => {
+    const { app, maps, request, connect, post } = await fixture()
+    const created = await connect({ scopeMode: 'all', mapIds: [], allowWrite: true })
+    const credential = created.body.credential as string
+    const connectionId = created.body.connection.id as string
+    const auth = created.auth
+    const propose = (requestId: string, mapId: string, parentId: string, text: string) =>
+      request('/api/agent/propose', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${credential}`, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          apiVersion: 1,
+          requestId,
+          action: 'mindme_propose_changes',
+          params: { mapId, summary: '改范围提案测试', ops: [{ type: 'add', parentId, text }] },
+        }),
+      })
+
+    const proposalB = await propose('req-scope-prop-b1', maps.mapB, maps.rootB, '越界新增')
+    expect(proposalB.status).toBe(201)
+    const proposalBId = ((await proposalB.json()) as any).proposalId as string
+    const proposalA = await propose('req-scope-prop-a1', maps.mapA, maps.rootA, '范围内新增')
+    expect(proposalA.status).toBe(201)
+    const proposalAId = ((await proposalA.json()) as any).proposalId as string
+
+    expect(
+      (
+        await post(
+          `/api/agent/connections/${connectionId}/settings`,
+          { scopeMode: 'specific', mapIds: [maps.mapA] },
+          auth.cookie,
+          auth.csrf,
+        )
+      ).status,
+    ).toBe(200)
+    const list = (await (
+      await request('/api/agent/proposals', { headers: { cookie: auth.cookie } })
+    ).json()) as any
+    expect(list.proposals.map((proposal: any) => proposal.id)).toContain(proposalAId)
+    expect(list.proposals.map((proposal: any) => proposal.id)).not.toContain(proposalBId)
+    const conflict = list.conflicts.find((item: any) => item.id === proposalBId)
+    expect(conflict).toMatchObject({ mapId: maps.mapB, conflictReason: expect.any(String) })
+    expect(conflict.conflictReason).toContain('授权范围')
+    expect(conflict.decidedAt).toBeGreaterThan(0)
+
+    const applyingB = await post(
+      `/api/agent/proposals/${proposalBId}/decision`,
+      { decision: 'apply' },
+      auth.cookie,
+      auth.csrf,
+    )
+    expect(applyingB.status).toBe(409)
+    expect(
+      Object.values(loadState(app.database.sql).space.maps[maps.mapB].nodes).some(
+        (node) => node.text === '越界新增',
+      ),
+    ).toBe(false)
+    const applyingA = await post(
+      `/api/agent/proposals/${proposalAId}/decision`,
+      { decision: 'apply' },
+      auth.cookie,
+      auth.csrf,
+    )
+    expect(applyingA.status).toBe(200)
+    expect(
+      Object.values(loadState(app.database.sql).space.maps[maps.mapA].nodes).some(
+        (node) => node.text === '范围内新增',
+      ),
+    ).toBe(true)
+  })
+
+  it('访问摘要可按连接清除，不影响其他连接或授权', async () => {
+    const { request, connect, read, post } = await fixture()
+    const first = await connect({ scopeMode: 'all', mapIds: [] })
+    const second = await connect({ scopeMode: 'all', mapIds: [] }, first.auth)
+    for (const [connection, suffix] of [
+      [first, 'a'],
+      [second, 'b'],
+    ] as const)
+      expect(
+        (
+          await read(connection.body.credential as string, {
+            apiVersion: 1,
+            requestId: `req-clear-log-${suffix}1`,
+            action: 'mindme_list_maps',
+            params: {},
+          })
+        ).status,
+      ).toBe(200)
+    let entries = (
+      (await (
+        await request('/api/agent/access-log', { headers: { cookie: first.auth.cookie } })
+      ).json()) as any
+    ).entries
+    expect(entries).toHaveLength(2)
+    const cleared = await post(
+      '/api/agent/access-log/clear',
+      { connectionId: first.body.connection.id },
+      first.auth.cookie,
+      first.auth.csrf,
+    )
+    expect(cleared.status).toBe(200)
+    entries = (
+      (await (
+        await request('/api/agent/access-log', { headers: { cookie: first.auth.cookie } })
+      ).json()) as any
+    ).entries
+    expect(entries).toHaveLength(1)
+    expect(entries[0].connectionId).toBe(second.body.connection.id)
+    expect(
+      (
+        await read(first.body.credential as string, {
+          apiVersion: 1,
+          requestId: 'req-clear-log-a2',
+          action: 'mindme_list_maps',
+          params: {},
+        })
+      ).status,
+    ).toBe(200)
+    expect(
+      (
+        await read(second.body.credential as string, {
+          apiVersion: 1,
+          requestId: 'req-clear-log-b2',
+          action: 'mindme_list_maps',
+          params: {},
+        })
+      ).status,
+    ).toBe(200)
+  })
 })

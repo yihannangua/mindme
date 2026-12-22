@@ -720,6 +720,7 @@ export class AgentService {
             : Math.max(PROPOSAL_LIMITS.newNodes, configuredSingle),
       })
       const kinds = [...new Set(ops.map((op) => op.type))] as AgentWriteOperation[]
+      const affectedNodes = affectedNodeCount(ops)
       if (kinds.some((kind) => connection.writePolicy[kind] === 'off'))
         return {
           status: 403,
@@ -758,6 +759,7 @@ export class AgentService {
           action: 'mindme_propose_changes',
           target: map.id,
           result: 'ok',
+          affectedNodes,
           at: now,
         })
         return {
@@ -771,7 +773,6 @@ export class AgentService {
         }
       }
 
-      const affectedNodes = affectedNodeCount(ops)
       if (configuredSingle !== null && affectedNodes > configuredSingle)
         return {
           status: 429,
@@ -838,6 +839,7 @@ export class AgentService {
               action: 'mindme_auto_write',
               target: map.id,
               result: 'ok',
+              affectedNodes,
               at: now,
             })
           },
@@ -887,6 +889,8 @@ export class AgentService {
       status: proposal.status,
       createdAt: proposal.createdAt,
       expiresAt: proposal.expiresAt,
+      decidedAt: proposal.decidedAt,
+      conflictReason: proposal.conflictReason,
       connectionName: proposal.connectionName,
       clientType: proposal.clientType,
       items: proposal.ops.map((op) => {
@@ -940,12 +944,24 @@ export class AgentService {
     }
   }
   listProposals(subject: string): AgentHttpResult {
+    const now = this.now()
     return {
       status: 200,
       body: {
         proposals: this.store
-          .listProposals(subject, this.now())
+          .listProposals(subject, now)
           .map((proposal) => this.publicProposal(proposal)),
+        conflicts: this.store.listRecentConflicts(subject, now).map((proposal) => ({
+          id: proposal.id,
+          mapId: proposal.mapId,
+          mapTitle: proposal.mapTitle,
+          summary: proposal.summary,
+          status: proposal.status,
+          conflictReason: proposal.conflictReason,
+          decidedAt: proposal.decidedAt,
+          connectionName: proposal.connectionName,
+          clientType: proposal.clientType,
+        })),
       },
     }
   }
@@ -1013,8 +1029,9 @@ export class AgentService {
           )
         })
       }
+      let connection: AgentConnection | null = null
       if (body.decision === 'apply') {
-        const connection = this.store.getConnection(existing.connectionId)
+        connection = this.store.getConnection(existing.connectionId)
         if (
           !connection ||
           connection.revokedAt !== null ||
@@ -1024,7 +1041,8 @@ export class AgentService {
             status: 409,
             body: { error: '连接已失效，提案不能应用', code: 'CONNECTION_UNAVAILABLE' },
           }
-        if (ops.some((op) => connection.writePolicy[op.type] === 'off'))
+        const activeConnection = connection
+        if (ops.some((op) => activeConnection.writePolicy[op.type] === 'off'))
           return {
             status: 403,
             body: { error: '该连接当前不允许这类写入操作', code: 'FORBIDDEN' },
@@ -1037,27 +1055,44 @@ export class AgentService {
         return { status: 200, body: { ok: true, status: 'denied' } }
       }
       if (!this.options.space) {
-        this.store.finishProposal(id, 'conflict', null, now)
+        this.store.finishProposal(id, 'conflict', null, now, '服务端未启用写入')
         return { status: 409, body: { error: '服务端未启用写入', code: 'PROPOSAL_UNAVAILABLE' } }
+      }
+      if (
+        connection &&
+        connection.scopeMode === 'specific' &&
+        !connection.mapIds.includes(existing.mapId)
+      ) {
+        this.store.finishProposal(
+          id,
+          'conflict',
+          null,
+          now,
+          '授权范围已变更，目标脑图不在新的授权范围内',
+        )
+        return {
+          status: 409,
+          body: { error: '目标脑图已不在当前授权范围内', code: 'PROPOSAL_CONFLICT' },
+        }
       }
       const proposal: AgentProposalRecord = { ...existing, ops }
       const conflict = conflicts(state, proposal)
       if (conflict) {
-        this.store.finishProposal(id, 'conflict', null, now)
+        this.store.finishProposal(id, 'conflict', null, now, conflict)
         return { status: 409, body: { error: conflict, code: 'PROPOSAL_CONFLICT' } }
       }
       let applied: ReturnType<typeof applyProposal>
       try {
         applied = applyProposal({ space: this.options.space, seq: state.seq, proposal, ops, now })
       } catch {
-        this.store.finishProposal(id, 'conflict', null, now)
+        this.store.finishProposal(id, 'conflict', null, now, '写入失败，未应用任何修改')
         return {
           status: 409,
           body: { error: '写入失败，未应用任何修改', code: 'PROPOSAL_CONFLICT' },
         }
       }
       if (!applied.ok) {
-        this.store.finishProposal(id, 'conflict', null, now)
+        this.store.finishProposal(id, 'conflict', null, now, applied.reason)
         return { status: 409, body: { error: applied.reason, code: 'PROPOSAL_CONFLICT' } }
       }
       this.store.finishProposal(id, 'applied', applied.seq, now)
@@ -1113,12 +1148,27 @@ export class AgentService {
     if (!revoked) return { status: 404, body: { error: '连接不存在', code: 'NOT_FOUND' } }
     return { status: 200, body: { ok: true } }
   }
-  /** 随时编辑连接的写操作策略/限额；不换 token，下一次请求立即使用新设置。 */
+  /**
+   * 编辑已建连接的授权范围、读取确认方式、有效期、写操作策略和限额。
+   * 不换凭据；授权范围或读取确认方式变化立即作废相关临时许可和待确认读取，
+   * 越界待确认提案转为冲突，旧游标因 auth_gen 增加而失效。
+   */
   updateConnectionSettings(subject: string, connectionId: string, body: unknown): AgentHttpResult {
     try {
       if (!plainObject(body)) invalid('请求体必须是对象')
-      strictKeys(body, ['writePolicy', 'writeLimits'], '请求')
-      if (body.writePolicy === undefined && body.writeLimits === undefined)
+      strictKeys(
+        body,
+        ['writePolicy', 'writeLimits', 'scopeMode', 'mapIds', 'confirmMode', 'expiresInDays'],
+        '请求',
+      )
+      if (
+        body.writePolicy === undefined &&
+        body.writeLimits === undefined &&
+        body.scopeMode === undefined &&
+        body.mapIds === undefined &&
+        body.confirmMode === undefined &&
+        body.expiresInDays === undefined
+      )
         invalid('没有可更新的设置')
       const connection = this.store.getConnection(connectionId)
       if (!connection || connection.subject !== subject)
@@ -1128,6 +1178,52 @@ export class AgentService {
       const now = this.now()
       if (connection.expiresAt !== null && connection.expiresAt <= now)
         return { status: 409, body: { error: '连接已过期', code: 'CONNECTION_UNAVAILABLE' } }
+      let nextScopeMode = connection.scopeMode
+      let nextMapIds = connection.mapIds
+      if (body.scopeMode !== undefined) {
+        if (body.scopeMode !== 'specific' && body.scopeMode !== 'all')
+          invalid('必须主动选择指定脑图或全部脑图')
+        nextScopeMode = body.scopeMode
+      }
+      if (body.scopeMode !== undefined || body.mapIds !== undefined) {
+        if (nextScopeMode === 'specific') {
+          const raw =
+            body.mapIds !== undefined
+              ? body.mapIds
+              : connection.scopeMode === 'specific'
+                ? connection.mapIds
+                : []
+          if (!Array.isArray(raw) || raw.length < 1 || raw.length > 50)
+            invalid('指定范围必须选择 1–50 个脑图')
+          if (!raw.every((mapId) => safeMapId(mapId))) invalid('脑图标识不合法')
+          nextMapIds = [...new Set(raw as string[])]
+          const state = loadState(this.database.sql)
+          const existing = new Set(
+            visibleMaps(state, { mode: 'all', mapIds: [] }).map((map) => map.id),
+          )
+          if (nextMapIds.some((mapId) => !existing.has(mapId)))
+            invalid('选择的脑图不存在或已在回收站')
+        } else {
+          if (body.mapIds !== undefined && (!Array.isArray(body.mapIds) || body.mapIds.length))
+            invalid('全部脑图范围不能预选具体脑图')
+          nextMapIds = []
+        }
+      }
+      let nextConfirmMode = connection.confirmMode
+      if (body.confirmMode !== undefined) {
+        if (body.confirmMode !== 'direct' && body.confirmMode !== 'confirm')
+          invalid('读取确认方式不合法')
+        nextConfirmMode = body.confirmMode
+      }
+      let nextExpiresAt = connection.expiresAt
+      if (body.expiresInDays !== undefined) {
+        if (body.expiresInDays === null) nextExpiresAt = null
+        else {
+          const days = optionalInt(body.expiresInDays, 1, 365, 'expiresInDays')
+          if (days === undefined) invalid('有效期不合法')
+          nextExpiresAt = now + days * 86400000
+        }
+      }
       const policy =
         body.writePolicy === undefined
           ? connection.writePolicy
@@ -1136,9 +1232,40 @@ export class AgentService {
         body.writeLimits === undefined
           ? connection.writeLimits
           : parseWriteLimitsInput(body.writeLimits, connection.writeLimits)
-      this.store.setWriteConfig(connectionId, { policy, limits })
-      const updated = this.store.getConnection(connectionId) ?? connection
-      return { status: 200, body: { connection: this.publicConnection(updated) } }
+      const result = this.store.updateConnectionSettings(
+        connectionId,
+        {
+          scopeMode: nextScopeMode,
+          mapIds: nextMapIds,
+          confirmMode: nextConfirmMode,
+          expiresAt: nextExpiresAt,
+          writeConfig: { policy, limits },
+        },
+        now,
+      )
+      if (!result) return { status: 404, body: { error: '连接不存在', code: 'NOT_FOUND' } }
+      if (result.changed) {
+        const changed: string[] = []
+        if (result.scopeChanged) changed.push('授权范围')
+        if (result.confirmChanged) changed.push('读取确认方式')
+        if (result.expiryChanged) changed.push('有效期')
+        if (JSON.stringify(connection.writePolicy) !== JSON.stringify(policy))
+          changed.push('写操作授权')
+        if (
+          connection.writeLimits.singleNodes !== limits.singleNodes ||
+          connection.writeLimits.dailyNodes !== limits.dailyNodes
+        )
+          changed.push('写入限额')
+        this.store.recordAccess({
+          subject,
+          connectionId,
+          action: 'connection_settings',
+          target: changed.join('、'),
+          result: 'ok',
+          at: now,
+        })
+      }
+      return { status: 200, body: { connection: this.publicConnection(result.connection) } }
     } catch (error) {
       if (error instanceof InvalidRequest)
         return { status: 400, body: { error: error.message, code: 'INVALID_REQUEST' } }
