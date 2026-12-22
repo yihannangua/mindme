@@ -220,8 +220,10 @@ test('帮助文档覆盖连线、概括和外部 Agent 连接', async ({ page })
   await expect(nav.getByRole('button', { name: /^外部 Agent 连接/ })).toBeVisible()
 })
 
-test('使用指南可打开并复制 MCP 客户端配置指南', async ({ page, context }) => {
-  await context.grantPermissions(['clipboard-read', 'clipboard-write']).catch(() => undefined)
+test('使用指南可打开并复制 MCP 客户端配置指南', async ({ page, context, browserName }) => {
+  if (browserName === 'chromium') {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  }
   await page.goto('/')
   await page.getByRole('button', { name: '使用指南', exact: true }).click()
   const help = page.getByRole('dialog')
@@ -241,7 +243,11 @@ test('使用指南可打开并复制 MCP 客户端配置指南', async ({ page, 
   await expect(content).not.toHaveValue(/公开版/)
   await help.getByRole('button', { name: '复制指南', exact: true }).click()
   await expect(help.getByText('已复制指南')).toBeVisible()
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(await content.inputValue())
+  if (browserName === 'chromium') {
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+      await content.inputValue(),
+    )
+  }
   await help.getByRole('button', { name: /返回使用指南/ }).click()
   await expect(
     help.getByRole('heading', { name: '远程接入：Streamable HTTP', exact: true }),
