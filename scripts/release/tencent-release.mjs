@@ -70,6 +70,8 @@ function source(sha, directory) {
     'deploy/release.Dockerfile',
     'LICENSE',
     'THIRD_PARTY_NOTICES.txt',
+    // 使用指南会导入这份公开文档；仅用于构建，不进入最终发布归档。
+    'docs/MCP客户端配置指南.md',
   ]
   for (const name of files.filter(
     (file) => fixed.includes(file) || prefixes.some((prefix) => file.startsWith(prefix)),
