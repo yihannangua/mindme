@@ -1,6 +1,13 @@
 import { createHash } from 'node:crypto'
 import { pruneAnnotations } from '../../src/domain/annotations'
-import { children, makeNode, subtree } from '../../src/domain/model'
+import {
+  children,
+  createMap,
+  makeNode,
+  nameKey,
+  subtree,
+  validateSpace,
+} from '../../src/domain/model'
 import { diffSpace } from '../../src/domain/operations'
 import {
   LIMITS,
@@ -376,6 +383,198 @@ export function normalizeOps(
     invalid('只允许新增节点、修改文字、删除、移动或设置图标')
   }
   return { map, ops }
+}
+
+export interface CreateMapProposalDraft {
+  mapId: string
+  rootId: string
+  title: string
+  summary: string
+  ops: ProposalOp[]
+}
+
+/**
+ * 校验“创建新脑图”提案：标题成为新图的中心主题，nodes 是挂在中心主题下的有序森林。
+ * 沿用 add_tree 的单份 500 节点、32 层、节点文字 2000 字限制；创建权限独立于五类写操作。
+ * 返回的 mapId/rootId 在提交时确定，真正创建发生在用户确认之后。
+ */
+export function normalizeCreateMapProposal(
+  state: ServerState,
+  raw: unknown,
+  now: number,
+): CreateMapProposalDraft {
+  if (!plainObject(raw)) invalid('params 必须是对象')
+  for (const key of Object.keys(raw))
+    if (!['title', 'summary', 'nodes'].includes(key)) invalid('params 包含未知字段')
+  if (typeof raw.title !== 'string') invalid('脑图标题必须是文字')
+  const title = raw.title.trim()
+  if (!title) invalid('脑图标题不能为空')
+  if (title.length > LIMITS.text) invalid(`脑图标题不能超过 ${LIMITS.text} 字`)
+  if (!Array.isArray(raw.nodes)) invalid('nodes 必须是节点数组')
+  let summary = '创建新脑图'
+  if (raw.summary !== undefined) {
+    if (typeof raw.summary !== 'string') invalid('summary 必须是文字')
+    const text = raw.summary.trim()
+    if (!text || text.length > PROPOSAL_LIMITS.summary)
+      invalid(`summary 必须为 1–${PROPOSAL_LIMITS.summary} 字`)
+    summary = text
+  }
+  const titleKey = nameKey(title)
+  if (Object.values(state.space.maps).some((map) => nameKey(map.title) === titleKey))
+    invalid('脑图名称已被使用（包含回收站）')
+  if (Object.keys(state.space.maps).length >= LIMITS.maps)
+    throw new ProposalError('too_large', `空间最多支持 ${LIMITS.maps} 张脑图`)
+
+  const mapId = crypto.randomUUID()
+  const rootId = crypto.randomUUID()
+  let idIndex = 0
+  let nextSpace: ReturnType<typeof createMap>
+  try {
+    nextSpace = createMap(state.space, title, {
+      now,
+      id: () => (idIndex++ === 0 ? mapId : rootId),
+    })
+  } catch (error) {
+    invalid(error instanceof Error ? error.message : '脑图标题不合法')
+  }
+  let ops: ProposalOp[] = []
+  if (raw.nodes.length > 0) {
+    try {
+      ops = normalizeOps(
+        { ...state, space: nextSpace },
+        mapId,
+        [{ type: 'add_tree', parentId: rootId, nodes: raw.nodes }],
+        { maxNewNodes: PROPOSAL_LIMITS.newNodes },
+      ).ops
+    } catch (error) {
+      if (error instanceof ProposalError) throw error
+      invalid(error instanceof Error ? error.message : '节点树不合法')
+    }
+  }
+  return { mapId, rootId, title, summary, ops }
+}
+
+/** 审批页对创建提案改文字或取消节点后，重新校验扁平 add ops（空数组表示只创建标题根节点）。 */
+export function normalizeCreateMapOps(
+  state: ServerState,
+  proposal: Pick<AgentProposalRecord, 'mapId' | 'mapTitle' | 'rootId'>,
+  raw: unknown,
+): ProposalOp[] {
+  if (!Array.isArray(raw)) invalid('ops 不合法')
+  if (raw.length === 0) return []
+  if (!proposal.rootId || !safeId(proposal.rootId)) invalid('创建脑图提案缺少根节点标识')
+  let idIndex = 0
+  let nextSpace: ReturnType<typeof createMap>
+  try {
+    nextSpace = createMap(state.space, proposal.mapTitle, {
+      now: 0,
+      id: () => (idIndex++ === 0 ? proposal.mapId : proposal.rootId!),
+    })
+  } catch (error) {
+    invalid(error instanceof Error ? error.message : '创建脑图提案无效')
+  }
+  const edited = normalizeOps({ ...state, space: nextSpace }, proposal.mapId, raw, {
+    maxOps: PROPOSAL_LIMITS.newNodes + PROPOSAL_LIMITS.ops,
+  }).ops
+  if (edited.some((op) => op.type !== 'add')) invalid('创建脑图提案只允许新增节点')
+  return edited
+}
+
+/** 创建新脑图应用前的重检：拟建标识、图数量上限、标题唯一性。 */
+export function createMapConflicts(
+  state: ServerState,
+  proposal: Pick<AgentProposalRecord, 'mapId' | 'mapTitle'>,
+): string | null {
+  if (state.space.maps[proposal.mapId]) return '拟创建脑图的标识已被使用'
+  if (Object.keys(state.space.maps).length >= LIMITS.maps)
+    return `空间最多支持 ${LIMITS.maps} 张脑图`
+  const titleKey = nameKey(proposal.mapTitle)
+  if (Object.values(state.space.maps).some((map) => nameKey(map.title) === titleKey))
+    return '脑图名称已被使用（包含回收站）'
+  return null
+}
+
+/**
+ * 用户确认创建提案后：用已确定的 mapId/rootId 建图，按已校验的 add ops 加入子节点，
+ * 再走与普通提案相同的同步操作与 SEQ 流程。整份成功或整份不写。
+ * 授权范围变更由调用方在成功后把新图加入指定范围连接的 mapIds。
+ */
+export function applyCreateMapProposal(input: {
+  space: PersonalSpace
+  seq: number
+  proposal: AgentProposalRecord
+  ops: ProposalOp[]
+  now: number
+  inTransaction?: boolean
+  afterPersist?: (seq: number) => void
+}): { ok: true; seq: number } | { ok: false; reason: string } {
+  const state = loadState(input.space.database.sql)
+  const conflict = createMapConflicts(state, input.proposal)
+  if (conflict) return { ok: false, reason: conflict }
+  if (!input.proposal.rootId || !safeId(input.proposal.rootId))
+    return { ok: false, reason: '创建脑图提案缺少根节点标识' }
+  if (input.ops.some((op) => op.type !== 'add'))
+    return { ok: false, reason: '创建脑图提案只允许新增节点' }
+
+  let idIndex = 0
+  let nextSpace: ReturnType<typeof createMap>
+  try {
+    nextSpace = createMap(state.space, input.proposal.mapTitle, {
+      now: input.now,
+      id: () => (idIndex++ === 0 ? input.proposal.mapId : input.proposal.rootId!),
+    })
+  } catch (error) {
+    return { ok: false, reason: error instanceof Error ? error.message : '创建脑图失败' }
+  }
+  const nextMap = nextSpace.maps[input.proposal.mapId]!
+  const nextOrder = new Map<string, number>()
+  const orderFor = (parentId: string) => {
+    let next = nextOrder.get(parentId)
+    if (next === undefined) {
+      let max = Number.NEGATIVE_INFINITY
+      for (const sibling of Object.values(nextMap.nodes))
+        if (sibling.parentId === parentId) max = Math.max(max, sibling.order)
+      next = Number.isFinite(max) ? max + 1 : 1
+    }
+    nextOrder.set(parentId, next + 1)
+    return next
+  }
+  for (const op of input.ops) {
+    if (op.type !== 'add') return { ok: false, reason: '创建脑图提案只允许新增节点' }
+    const parent = nextMap.nodes[op.parentId]
+    if (!parent) return { ok: false, reason: '目标父节点不存在' }
+    if (!op.nodeId || !safeId(op.nodeId) || nextMap.nodes[op.nodeId])
+      return { ok: false, reason: '新增节点标识冲突' }
+    if (Object.keys(nextMap.nodes).length + 1 > LIMITS.nodes)
+      return { ok: false, reason: '脑图节点数已达上限' }
+    nextMap.nodes[op.nodeId] = makeNode(op.nodeId, parent.id, op.text, orderFor(parent.id))
+  }
+  try {
+    pruneAnnotations(nextMap)
+    validateSpace(nextSpace)
+  } catch (error) {
+    return { ok: false, reason: error instanceof Error ? error.message : '创建脑图失败' }
+  }
+  const changes = diffSpace(state.space, nextSpace)
+  if (!changes.length) return { ok: false, reason: '写入未产生任何变化' }
+  const operation: Operation = {
+    schemaVersion: 1,
+    opId: `agent-${crypto.randomUUID()}`,
+    stamp: { deviceId: 'agent-proposal', deviceSeq: 1, at: input.now, uncertainty: 0 },
+    baseRevision: input.seq,
+    intent: 'edit',
+    changes,
+    state: 'pending',
+    attempts: 0,
+  }
+  const result = input.space.sync(input.seq, [operation], input.now, undefined, {
+    inTransaction: input.inTransaction,
+    afterPersist: input.afterPersist,
+  })
+  const outcome = result.results[0]
+  if (!outcome || outcome.status !== 'accepted')
+    return { ok: false, reason: outcome?.reason ?? '写入未被服务端接受' }
+  return { ok: true, seq: result.seq }
 }
 
 /** 自动操作共享的「受影响节点数」：新增/文字/图标按节点计，删除/移动按整棵子树计。 */

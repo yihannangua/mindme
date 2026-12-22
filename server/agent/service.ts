@@ -8,8 +8,12 @@ import {
   PROPOSAL_LIMITS,
   ProposalError,
   affectedNodeCount,
+  applyCreateMapProposal,
   applyProposal,
   conflicts,
+  createMapConflicts,
+  normalizeCreateMapProposal,
+  normalizeCreateMapOps,
   normalizeOps,
 } from './proposals'
 import type { AgentProposalRecord } from './store'
@@ -598,6 +602,7 @@ export class AgentService {
           'allowWrite',
           'writePolicy',
           'writeLimits',
+          'allowCreateMap',
         ],
         '请求',
       )
@@ -631,6 +636,8 @@ export class AgentService {
       } else if (body.mapIds !== undefined && (!Array.isArray(body.mapIds) || body.mapIds.length))
         invalid('全部脑图范围不能预选具体脑图')
       const now = this.now()
+      if (body.allowCreateMap !== undefined && typeof body.allowCreateMap !== 'boolean')
+        invalid('allowCreateMap 不合法')
       if (body.allowWrite !== undefined && typeof body.allowWrite !== 'boolean')
         invalid('allowWrite 不合法')
       let writePolicy: AgentWritePolicy = legacyWriteConfig(
@@ -648,6 +655,7 @@ export class AgentService {
         scopeMode: body.scopeMode,
         mapIds,
         confirmMode: body.confirmMode,
+        allowCreateMap: body.allowCreateMap === true,
         expiresAt: expiresInDays === null ? null : now + expiresInDays * 86400000,
         now,
       })
@@ -685,6 +693,8 @@ export class AgentService {
       strictKeys(body, ['apiVersion', 'requestId', 'action', 'params'], '请求')
       if (body.apiVersion !== 1) invalid('apiVersion 必须是 1')
       if (!safeRequestId(body.requestId)) invalid('requestId 不合法')
+      if (body.action === 'mindme_propose_new_map')
+        return this.proposeNewMap(connection, body.requestId, body.params)
       if (body.action !== 'mindme_propose_changes') invalid('action 不被允许')
       if (!plainObject(body.params)) invalid('params 必须是对象')
       const params = body.params
@@ -875,6 +885,86 @@ export class AgentService {
       return { status: 400, body: { error: '提案创建失败', code: 'INVALID_PROPOSAL' } }
     }
   }
+  /**
+   * 外部 Agent 提交“创建新脑图”提案。需要连接独立授予 allowCreateMap，
+   * 不依赖五类写操作权限；始终生成待确认提案，不进入自动写入。
+   */
+  private proposeNewMap(
+    connection: AgentConnection,
+    requestId: string,
+    params: unknown,
+  ): AgentHttpResult {
+    try {
+      if (!connection.allowCreateMap)
+        return {
+          status: 403,
+          body: { error: '该连接未获授权提交创建脑图提案', code: 'FORBIDDEN' },
+        }
+      const now = this.now()
+      const state = loadState(this.database.sql)
+      const draft = normalizeCreateMapProposal(state, params, now)
+      if (this.store.pendingProposalCount(connection.id) >= PROPOSAL_LIMITS.pendingPerConnection)
+        return {
+          status: 429,
+          body: { error: '待确认提案过多，请先在 Mindme 处理', code: 'TOO_MANY_REQUESTS' },
+        }
+      const proposal = this.store.createProposal({
+        connectionId: connection.id,
+        requestId,
+        mapId: draft.mapId,
+        mapTitle: draft.title,
+        summary: draft.summary,
+        ops: draft.ops,
+        kind: 'create_map',
+        rootId: draft.rootId,
+        now,
+        ttlMs: PROPOSAL_LIMITS.ttlMs,
+      })
+      this.store.recordAccess({
+        subject: connection.subject,
+        connectionId: connection.id,
+        action: 'mindme_propose_new_map',
+        target: draft.mapId,
+        result: 'ok',
+        affectedNodes: draft.ops.length + 1,
+        at: now,
+      })
+      return {
+        status: 201,
+        body: {
+          apiVersion: 1,
+          proposalId: proposal.id,
+          status: proposal.status,
+          expiresAt: proposal.expiresAt,
+          kind: 'create_map',
+        },
+      }
+    } catch (error) {
+      if (error instanceof InvalidRequest)
+        return { status: 400, body: { error: error.message, code: 'INVALID_REQUEST' } }
+      if (error instanceof ProposalError)
+        return {
+          status:
+            error.code === 'conflict'
+              ? 409
+              : error.code === 'not_found'
+                ? 404
+                : error.code === 'too_large'
+                  ? 413
+                  : 400,
+          body: {
+            error: error.message,
+            code:
+              error.code === 'conflict'
+                ? 'PROPOSAL_CONFLICT'
+                : error.code === 'not_found'
+                  ? 'NOT_FOUND'
+                  : 'INVALID_PROPOSAL',
+          },
+        }
+      return { status: 400, body: { error: '创建脑图提案失败', code: 'INVALID_PROPOSAL' } }
+    }
+  }
   private publicProposal(
     proposal: AgentProposalRecord & {
       connectionName?: string
@@ -885,6 +975,8 @@ export class AgentService {
       id: proposal.id,
       mapId: proposal.mapId,
       mapTitle: proposal.mapTitle,
+      kind: proposal.kind,
+      rootId: proposal.rootId,
       summary: proposal.summary,
       status: proposal.status,
       createdAt: proposal.createdAt,
@@ -955,6 +1047,7 @@ export class AgentService {
           id: proposal.id,
           mapId: proposal.mapId,
           mapTitle: proposal.mapTitle,
+          kind: proposal.kind,
           summary: proposal.summary,
           status: proposal.status,
           conflictReason: proposal.conflictReason,
@@ -983,51 +1076,71 @@ export class AgentService {
       if (existing.status !== 'pending' || existing.expiresAt <= now)
         return { status: 409, body: { error: '提案已处理或已过期', code: 'PROPOSAL_UNAVAILABLE' } }
       const state = loadState(this.database.sql)
+      const isCreate = existing.kind === 'create_map'
+      if (isCreate && body.decision === 'apply') {
+        const earlyConflict = createMapConflicts(state, existing)
+        if (earlyConflict) {
+          if (!this.store.claimProposal(id, now))
+            return {
+              status: 409,
+              body: { error: '提案已处理或已过期', code: 'PROPOSAL_UNAVAILABLE' },
+            }
+          this.store.finishProposal(id, 'conflict', null, now, earlyConflict)
+          return {
+            status: 409,
+            body: { error: earlyConflict, code: 'PROPOSAL_CONFLICT' },
+          }
+        }
+      }
       // 未编辑时直接使用提案创建时的快照（含 before/parentText），
       // 只有用户改写内容时才重新校验并生成新快照。
       let ops = existing.ops
       if (body.decision === 'apply' && body.ops !== undefined) {
-        // 审批页回传的是展开后的逐节点操作，数量按新增节点预算单独放宽。
-        const edited = normalizeOps(state, existing.mapId, body.ops, {
-          maxOps: PROPOSAL_LIMITS.newNodes + PROPOSAL_LIMITS.ops,
-        }).ops
-        ops = edited.map((op) => {
-          if (op.type === 'text') {
-            const stored = existing.ops.find(
-              (candidate) => candidate.type === 'text' && candidate.nodeId === op.nodeId,
-            )
-            return stored && stored.type === 'text' ? { ...op, before: stored.before } : op
-          }
-          if (op.type === 'add') {
-            const stored =
-              existing.ops.find(
-                (candidate) =>
-                  candidate.type === 'add' &&
-                  candidate.nodeId !== undefined &&
-                  candidate.nodeId === op.nodeId,
-              ) ??
-              existing.ops.find(
-                (candidate) => candidate.type === 'add' && candidate.parentId === op.parentId,
+        if (isCreate) {
+          ops = normalizeCreateMapOps(state, existing, body.ops)
+        } else {
+          // 审批页回传的是展开后的逐节点操作，数量按新增节点预算单独放宽。
+          const edited = normalizeOps(state, existing.mapId, body.ops, {
+            maxOps: PROPOSAL_LIMITS.newNodes + PROPOSAL_LIMITS.ops,
+          }).ops
+          ops = edited.map((op) => {
+            if (op.type === 'text') {
+              const stored = existing.ops.find(
+                (candidate) => candidate.type === 'text' && candidate.nodeId === op.nodeId,
               )
-            return stored && stored.type === 'add' ? { ...op, parentText: stored.parentText } : op
-          }
-          if (op.type === 'delete' || op.type === 'move') {
-            // 删除与移动由用户只选择是否包含，内容仍用服务端创建时的快照做冲突判断。
+              return stored && stored.type === 'text' ? { ...op, before: stored.before } : op
+            }
+            if (op.type === 'add') {
+              const stored =
+                existing.ops.find(
+                  (candidate) =>
+                    candidate.type === 'add' &&
+                    candidate.nodeId !== undefined &&
+                    candidate.nodeId === op.nodeId,
+                ) ??
+                existing.ops.find(
+                  (candidate) => candidate.type === 'add' && candidate.parentId === op.parentId,
+                )
+              return stored && stored.type === 'add' ? { ...op, parentText: stored.parentText } : op
+            }
+            if (op.type === 'delete' || op.type === 'move') {
+              // 删除与移动由用户只选择是否包含，内容仍用服务端创建时的快照做冲突判断。
+              return (
+                existing.ops.find(
+                  (candidate) => candidate.type === op.type && candidate.nodeId === op.nodeId,
+                ) ?? op
+              )
+            }
             return (
               existing.ops.find(
-                (candidate) => candidate.type === op.type && candidate.nodeId === op.nodeId,
+                (candidate) =>
+                  candidate.type === 'marker' &&
+                  candidate.nodeId === op.nodeId &&
+                  candidate.category === op.category,
               ) ?? op
             )
-          }
-          return (
-            existing.ops.find(
-              (candidate) =>
-                candidate.type === 'marker' &&
-                candidate.nodeId === op.nodeId &&
-                candidate.category === op.category,
-            ) ?? op
-          )
-        })
+          })
+        }
       }
       let connection: AgentConnection | null = null
       if (body.decision === 'apply') {
@@ -1042,7 +1155,13 @@ export class AgentService {
             body: { error: '连接已失效，提案不能应用', code: 'CONNECTION_UNAVAILABLE' },
           }
         const activeConnection = connection
-        if (ops.some((op) => activeConnection.writePolicy[op.type] === 'off'))
+        if (isCreate) {
+          if (!activeConnection.allowCreateMap)
+            return {
+              status: 403,
+              body: { error: '该连接未获授权创建脑图提案', code: 'FORBIDDEN' },
+            }
+        } else if (ops.some((op) => activeConnection.writePolicy[op.type] === 'off'))
           return {
             status: 403,
             body: { error: '该连接当前不允许这类写入操作', code: 'FORBIDDEN' },
@@ -1059,6 +1178,7 @@ export class AgentService {
         return { status: 409, body: { error: '服务端未启用写入', code: 'PROPOSAL_UNAVAILABLE' } }
       }
       if (
+        !isCreate &&
         connection &&
         connection.scopeMode === 'specific' &&
         !connection.mapIds.includes(existing.mapId)
@@ -1073,6 +1193,40 @@ export class AgentService {
         return {
           status: 409,
           body: { error: '目标脑图已不在当前授权范围内', code: 'PROPOSAL_CONFLICT' },
+        }
+      }
+      if (isCreate) {
+        let applied: ReturnType<typeof applyCreateMapProposal>
+        try {
+          applied = applyCreateMapProposal({
+            space: this.options.space,
+            seq: state.seq,
+            proposal: existing,
+            ops,
+            now,
+          })
+        } catch {
+          this.store.finishProposal(id, 'conflict', null, now, '创建脑图失败，未创建任何脑图')
+          return {
+            status: 409,
+            body: { error: '创建脑图失败，未创建任何脑图', code: 'PROPOSAL_CONFLICT' },
+          }
+        }
+        if (!applied.ok) {
+          this.store.finishProposal(id, 'conflict', null, now, applied.reason)
+          return { status: 409, body: { error: applied.reason, code: 'PROPOSAL_CONFLICT' } }
+        }
+        if (connection?.scopeMode === 'specific')
+          this.store.addMapToScope(existing.connectionId, existing.mapId)
+        this.store.finishProposal(id, 'applied', applied.seq, now)
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            status: 'applied',
+            revision: applied.seq,
+            createdMapId: existing.mapId,
+          },
         }
       }
       const proposal: AgentProposalRecord = { ...existing, ops }
@@ -1114,6 +1268,7 @@ export class AgentService {
       scopeMode: connection.scopeMode,
       mapIds: connection.mapIds,
       confirmMode: connection.confirmMode,
+      allowCreateMap: connection.allowCreateMap,
       permissions: connection.permissions,
       writePolicy: connection.writePolicy,
       writeLimits: connection.writeLimits,
@@ -1158,7 +1313,15 @@ export class AgentService {
       if (!plainObject(body)) invalid('请求体必须是对象')
       strictKeys(
         body,
-        ['writePolicy', 'writeLimits', 'scopeMode', 'mapIds', 'confirmMode', 'expiresInDays'],
+        [
+          'writePolicy',
+          'writeLimits',
+          'scopeMode',
+          'mapIds',
+          'confirmMode',
+          'expiresInDays',
+          'allowCreateMap',
+        ],
         '请求',
       )
       if (
@@ -1167,7 +1330,8 @@ export class AgentService {
         body.scopeMode === undefined &&
         body.mapIds === undefined &&
         body.confirmMode === undefined &&
-        body.expiresInDays === undefined
+        body.expiresInDays === undefined &&
+        body.allowCreateMap === undefined
       )
         invalid('没有可更新的设置')
       const connection = this.store.getConnection(connectionId)
@@ -1215,6 +1379,11 @@ export class AgentService {
           invalid('读取确认方式不合法')
         nextConfirmMode = body.confirmMode
       }
+      let nextAllowCreateMap = connection.allowCreateMap
+      if (body.allowCreateMap !== undefined) {
+        if (typeof body.allowCreateMap !== 'boolean') invalid('allowCreateMap 不合法')
+        nextAllowCreateMap = body.allowCreateMap
+      }
       let nextExpiresAt = connection.expiresAt
       if (body.expiresInDays !== undefined) {
         if (body.expiresInDays === null) nextExpiresAt = null
@@ -1238,6 +1407,7 @@ export class AgentService {
           scopeMode: nextScopeMode,
           mapIds: nextMapIds,
           confirmMode: nextConfirmMode,
+          allowCreateMap: nextAllowCreateMap,
           expiresAt: nextExpiresAt,
           writeConfig: { policy, limits },
         },
@@ -1248,6 +1418,7 @@ export class AgentService {
         const changed: string[] = []
         if (result.scopeChanged) changed.push('授权范围')
         if (result.confirmChanged) changed.push('读取确认方式')
+        if (result.createMapChanged) changed.push('创建脑图授权')
         if (result.expiryChanged) changed.push('有效期')
         if (JSON.stringify(connection.writePolicy) !== JSON.stringify(policy))
           changed.push('写操作授权')

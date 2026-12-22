@@ -213,6 +213,36 @@ const tools = [
     },
   },
   {
+    name: 'mindme_propose_new_map',
+    description:
+      '提交“创建新脑图”提案。连接需被单独授予“允许创建脑图提案”，且始终需要用户在 Mindme 确认后才会创建，不会自动创建或自动写入。title 是新脑图的中心主题，summary 可选，nodes 是挂在中心主题下的有序森林（每项 { text, children? }）。单个提案最多 500 个新增子节点、树最多 32 层；节点文字最多 2000 字。标题不能与已有脑图重名（含回收站）。确认创建后新图自动加入当前连接的授权范围，后续读写仍按连接原有权限与确认规则。',
+    inputSchema: {
+      type: 'object',
+      $defs: { proposalTreeNode: proposalTreeNodeSchema },
+      properties: {
+        title: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 20000,
+          description: '新脑图的标题（中心主题）',
+        },
+        summary: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 200,
+          description: '可选的一句话创建目的；省略时显示“创建新脑图”',
+        },
+        nodes: {
+          type: 'array',
+          description: '挂在标题根节点下的有序森林；可为空数组（只创建中心主题）',
+          items: { $ref: '#/$defs/proposalTreeNode' },
+        },
+      },
+      required: ['title', 'nodes'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'mindme_get_marker_catalog',
     description:
       '读取当前版本可用的图标（markers）目录：9 类的 category、value、中文标签、用法与版本号。设置图标前先调用；不读取脑图内容，任何已认证连接都可调用。',
@@ -325,14 +355,18 @@ async function read(
   return { status: 408, body: { error: '等待用户确认超时', code: 'APPROVAL_TIMEOUT' } }
 }
 
-async function propose(input: Record<string, unknown>, signal?: AbortSignal) {
+async function propose(
+  input: Record<string, unknown>,
+  signal?: AbortSignal,
+  action = 'mindme_propose_changes',
+) {
   const response = await fetch(`${baseUrl}/api/agent/propose`, {
     method: 'POST',
     headers: headers(),
     body: JSON.stringify({
       apiVersion: 1,
       requestId: crypto.randomUUID(),
-      action: 'mindme_propose_changes',
+      action,
       params: input,
     }),
     signal,
@@ -367,7 +401,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     const result =
       name === 'mindme_propose_changes'
         ? await propose(input, extra.signal)
-        : await read(name, input, extra.signal)
+        : name === 'mindme_propose_new_map'
+          ? await propose(input, extra.signal, 'mindme_propose_new_map')
+          : await read(name, input, extra.signal)
     const text = JSON.stringify(result.body)
     return result.status >= 200 && result.status < 300
       ? { content: [{ type: 'text', text }] }

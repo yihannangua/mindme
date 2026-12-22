@@ -869,3 +869,97 @@ test('外部 Agent 连接可改范围等设置，越界提案显示为冲突', a
     await context.close()
   }
 })
+
+test('外部 Agent 创建新脑图提案需在 Mindme 确认，确认后可改文字并创建', async ({ browser }) => {
+  const context = await browser.newContext()
+  try {
+    const session = await login(context)
+    const headers = { origin: base, 'X-CSRF-Token': session.csrf }
+    const now = Date.now()
+    const connectionName = `创建新脑图-${now}`
+    const title = `Agent 新脑图-${now}`
+    const created = await context.request.post(`${base}/api/agent/connections`, {
+      headers,
+      data: {
+        name: connectionName,
+        clientType: 'other',
+        scopeMode: 'all',
+        mapIds: [],
+        confirmMode: 'direct',
+        expiresInDays: null,
+        acknowledgeExternal: true,
+      },
+    })
+    expect(created.status()).toBe(201)
+    const createdBody = (await created.json()) as {
+      credential: string
+      connection: { id: string }
+    }
+    const credential = createdBody.credential
+    const connectionId = createdBody.connection.id
+
+    const page = await context.newPage()
+    await page.goto(base)
+    await page.getByRole('button', { name: 'Agent 连接', exact: true }).click()
+    const card = page.locator('.agent-connection').filter({ hasText: connectionName })
+    await expect(card).toBeVisible({ timeout: 20000 })
+    await expect(card).toContainText('创建脑图：不允许')
+    await card.getByRole('button', { name: '编辑设置', exact: true }).click()
+    await card
+      .getByRole('checkbox', { name: '允许该连接提交创建新脑图提案（需在 Mindme 确认）' })
+      .check()
+    await card.getByRole('button', { name: '保存设置', exact: true }).click()
+    await expect(card.getByRole('button', { name: '编辑设置', exact: true })).toBeVisible({
+      timeout: 20000,
+    })
+    await expect(card).toContainText('创建脑图：可提交提案（需确认）')
+
+    const proposed = await context.request.post(`${base}/api/agent/propose`, {
+      headers: { authorization: `Bearer ${credential}` },
+      data: {
+        apiVersion: 1,
+        requestId: `req-e2e-create-map-${now}`,
+        action: 'mindme_propose_new_map',
+        params: {
+          title,
+          summary: '端到端创建新脑图',
+          nodes: [{ text: '第一章', children: [{ text: '背景' }] }, { text: '第二章' }],
+        },
+      },
+    })
+    expect(proposed.status()).toBe(201)
+    const proposalBox = page.locator('.agent-proposal').filter({ hasText: title })
+    await expect(proposalBox).toBeVisible({ timeout: 20000 })
+    await expect(proposalBox).toContainText('创建新脑图：')
+    const items = proposalBox.locator('.agent-proposal-items > li')
+    await expect(items).toHaveCount(3)
+    await expect(items.nth(1)).toHaveCSS('margin-left', '16px')
+    await items.nth(0).locator('textarea').fill('第一章（改）')
+    await proposalBox.getByRole('button', { name: '确认创建', exact: true }).click()
+    await expect(proposalBox).toHaveCount(0, { timeout: 20000 })
+
+    const state = (await (
+      await context.request.post(`${base}/api/sync`, {
+        headers,
+        data: { schemaVersion: 1, since: 0, operations: [] },
+      })
+    ).json()) as {
+      space: { maps: Record<string, { title: string; nodes: Record<string, { text: string }> }> }
+    }
+    const newMap = Object.values(state.space.maps).find((map) => map.title === title)
+    expect(newMap).toBeTruthy()
+    const texts = Object.values(newMap!.nodes).map((node) => node.text)
+    expect(texts.sort()).toEqual(['第一章（改）', '背景', '第二章', title].sort())
+    const connections = (await (
+      await context.request.get(`${base}/api/agent/connections`)
+    ).json()) as {
+      connections: { id: string; allowCreateMap: boolean; scopeMode: string; mapIds: string[] }[]
+    }
+    const connection = connections.connections.find((item) => item.id === connectionId)
+    expect(connection?.allowCreateMap).toBe(true)
+    expect(connection?.scopeMode).toBe('all')
+    expect(connection?.mapIds).toEqual([])
+  } finally {
+    await context.close()
+  }
+})

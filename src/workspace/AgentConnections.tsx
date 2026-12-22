@@ -83,6 +83,7 @@ interface ConnectionView {
   scopeMode: 'specific' | 'all'
   mapIds: string[]
   confirmMode: 'direct' | 'confirm'
+  allowCreateMap: boolean
   permissions: string[]
   writePolicy: WritePolicy
   writeLimits: WriteLimits
@@ -137,6 +138,8 @@ interface ProposalView {
   id: string
   mapId: string
   mapTitle: string
+  kind: 'edit' | 'create_map'
+  rootId?: string | null
   summary: string
   status: string
   createdAt: number
@@ -150,6 +153,7 @@ interface ConflictView {
   id: string
   mapId: string
   mapTitle: string
+  kind?: 'edit' | 'create_map'
   summary: string
   status: string
   conflictReason: string | null
@@ -252,6 +256,7 @@ const actionLabels: Record<string, string> = {
   mindme_get_marker_catalog: '读取图标目录',
   mindme_auto_write: '自动写入',
   connection_settings: '修改连接设置',
+  mindme_propose_new_map: '提交创建脑图提案',
 }
 
 const resultLabels: Record<AccessEntry['result'], string> = {
@@ -312,10 +317,12 @@ export function AgentConnections({
   const [expiresInDays, setExpiresInDays] = useState('')
   const [acknowledged, setAcknowledged] = useState(false)
   const [writePolicy, setWritePolicy] = useState<WritePolicy>(emptyWritePolicy)
+  const [allowCreateMap, setAllowCreateMap] = useState(false)
   const [singleLimit, setSingleLimit] = useState('500')
   const [dailyLimit, setDailyLimit] = useState('1000')
   const [editingId, setEditingId] = useState('')
   const [editPolicy, setEditPolicy] = useState<WritePolicy>(emptyWritePolicy)
+  const [editAllowCreateMap, setEditAllowCreateMap] = useState(false)
   const [editSingleLimit, setEditSingleLimit] = useState('500')
   const [editDailyLimit, setEditDailyLimit] = useState('1000')
   const [editScopeMode, setEditScopeMode] = useState<'specific' | 'all'>('specific')
@@ -415,6 +422,7 @@ export function AgentConnections({
         confirmMode,
         expiresInDays: expiresInDays ? Number(expiresInDays) : null,
         acknowledgeExternal: acknowledged,
+        allowCreateMap,
         writePolicy,
         writeLimits: {
           singleNodes: parseLimitField(singleLimit),
@@ -426,6 +434,7 @@ export function AgentConnections({
       setName('')
       setSelected([])
       setAcknowledged(false)
+      setAllowCreateMap(false)
       setWritePolicy(emptyWritePolicy())
       setSingleLimit('500')
       setDailyLimit('1000')
@@ -496,10 +505,14 @@ export function AgentConnections({
                 },
           ]
         })
-        if (!ops.length) throw new Error('请至少保留一项提案内容')
+        if (!ops.length && proposal.kind !== 'create_map') throw new Error('请至少保留一项提案内容')
         await post(`/api/agent/proposals/${proposal.id}/decision`, { decision: 'apply', ops })
       },
-      decision === 'deny' ? '已拒绝提案' : '提案已应用',
+      decision === 'deny'
+        ? '已拒绝提案'
+        : proposal.kind === 'create_map'
+          ? '已创建新脑图'
+          : '提案已应用',
     )
 
   const revoke = (connection: ConnectionView) =>
@@ -511,6 +524,7 @@ export function AgentConnections({
   const startEditConnection = (connection: ConnectionView) => {
     setEditingId(connection.id)
     setEditPolicy({ ...connection.writePolicy })
+    setEditAllowCreateMap(connection.allowCreateMap)
     setEditSingleLimit(limitText(connection.writeLimits.singleNodes))
     setEditDailyLimit(limitText(connection.writeLimits.dailyNodes))
     setEditScopeMode(connection.scopeMode)
@@ -537,6 +551,8 @@ export function AgentConnections({
         payload.mapIds = editScopeMode === 'specific' ? editMapIds : []
       }
       if (editConfirmMode !== connection.confirmMode) payload.confirmMode = editConfirmMode
+      if (editAllowCreateMap !== connection.allowCreateMap)
+        payload.allowCreateMap = editAllowCreateMap
       if (editExpiry !== 'keep')
         payload.expiresInDays = editExpiry === 'never' ? null : Number(editExpiry)
       await post(`/api/agent/connections/${connection.id}/settings`, {
@@ -741,6 +757,17 @@ export function AgentConnections({
             外部 Agent 可通过工具 mindme_get_marker_catalog 获取同一目录。
           </p>
         </details>
+        <label className="agent-check">
+          <input
+            type="checkbox"
+            checked={allowCreateMap}
+            onChange={(event) => setAllowCreateMap(event.target.checked)}
+          />
+          允许该连接提交创建新脑图提案（需在 Mindme 确认）
+        </label>
+        <p className="muted small">
+          独立于读取与五类写操作授权，默认不允许。经确认创建的新图会自动加入该连接的授权范围，但不会自动获得写入权限。
+        </p>
         <div className="dialog-actions">
           <button className="primary" disabled={!csrf} onClick={() => void create()}>
             创建连接
@@ -801,7 +828,7 @@ export function AgentConnections({
       <section className="agent-card">
         <h3>待确认提案（{proposals.length}）</h3>
         <p className="muted">
-          提案不会直接修改脑图；确认后整份应用，应用前自动保存历史版本。整棵树按层级展示；取消节点会连带取消它的后代，重新勾选后代时也会勾选祖先。
+          提案不会直接修改脑图；确认后整份应用，应用前自动保存历史版本。「创建新脑图」提案确认后会新建一张脑图并自动加入该连接的授权范围，不会改动已有脑图。整棵树按层级展示；取消节点会连带取消它的后代，重新勾选后代时也会勾选祖先。
         </p>
         {proposals.length === 0 && <p className="muted">暂无待确认提案。</p>}
         {proposals.map((proposal) => {
@@ -813,11 +840,16 @@ export function AgentConnections({
           return (
             <div className="agent-proposal" key={proposal.id}>
               <p>
-                <b>{proposal.connectionName ?? '外部 Agent'}</b> · {proposal.mapTitle}
+                <b>{proposal.connectionName ?? '外部 Agent'}</b> ·{' '}
+                {proposal.kind === 'create_map' ? '创建新脑图：' : ''}
+                {proposal.mapTitle}
               </p>
               <p className="muted">
                 {proposal.summary} · 到期 {date(proposal.expiresAt)}
               </p>
+              {proposal.kind === 'create_map' && proposal.items.length === 0 && (
+                <p className="muted">仅创建标题根节点，不添加子节点。</p>
+              )}
               <ul className="agent-proposal-items">
                 {proposal.items.map((item, index) => (
                   <li
@@ -880,7 +912,7 @@ export function AgentConnections({
                   disabled={!csrf}
                   onClick={() => void decideProposal(proposal, 'apply')}
                 >
-                  应用提案
+                  {proposal.kind === 'create_map' ? '确认创建' : '应用提案'}
                 </button>
                 <button
                   className="danger"
@@ -904,7 +936,9 @@ export function AgentConnections({
           {conflicts.map((conflict) => (
             <div className="agent-conflict" key={conflict.id}>
               <p>
-                <b>{conflict.connectionName ?? '外部 Agent'}</b> · {conflict.mapTitle}
+                <b>{conflict.connectionName ?? '外部 Agent'}</b> ·{' '}
+                {conflict.kind === 'create_map' ? '创建新脑图：' : ''}
+                {conflict.mapTitle}
               </p>
               <p className="muted">
                 {conflict.summary} · {conflict.conflictReason ?? '目标或上下文已发生变化'}
@@ -950,6 +984,7 @@ export function AgentConnections({
                 ? '不限'
                 : connection.writeLimits.dailyNodes}{' '}
               节点
+              {' · '}创建脑图：{connection.allowCreateMap ? '可提交提案（需确认）' : '不允许'}
             </p>
             {connection.status === 'active' &&
               (editingId === connection.id ? (
@@ -1053,6 +1088,14 @@ export function AgentConnections({
                   <p className="muted small">
                     修改授权范围或读取确认方式会立即生效，并作废该连接待确认的读取和临时读取许可；超出新范围的待确认提案会转为冲突。原凭据继续有效。
                   </p>
+                  <label className="agent-check">
+                    <input
+                      type="checkbox"
+                      checked={editAllowCreateMap}
+                      onChange={(event) => setEditAllowCreateMap(event.target.checked)}
+                    />
+                    允许该连接提交创建新脑图提案（需在 Mindme 确认）
+                  </label>
                   <p className="field-label">编辑写操作授权</p>
                   <WritePolicyEditor
                     value={editPolicy}

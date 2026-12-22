@@ -6,7 +6,7 @@ import { createMindmeServer } from '../../server/app'
 import { configFromEnv } from '../../server/config'
 import { loadState } from '../../shared/state'
 import { createMap, makeNode } from '../../src/domain/model'
-import { emptySpace, type Space } from '../../src/domain/types'
+import { emptySpace, LIMITS, type Space } from '../../src/domain/types'
 import { operation, ctx } from '../helpers'
 
 const secret = 'agent-test-secret-longer-than-thirty-two-characters'
@@ -134,6 +134,24 @@ function bumpVersion(app: ReturnType<typeof createMindmeServer>) {
     Date.now(),
   )
   if (synced.results[0]?.status !== 'accepted') throw new Error('版本写入失败')
+}
+
+function proposeNewMap(
+  request: (path: string, init?: RequestInit) => Promise<Response>,
+  credential: string,
+  requestId: string,
+  params: unknown,
+) {
+  return request('/api/agent/propose', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${credential}`, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      apiVersion: 1,
+      requestId,
+      action: 'mindme_propose_new_map',
+      params,
+    }),
+  })
 }
 
 describe('外部 Agent 只读 MVP', () => {
@@ -960,5 +978,502 @@ describe('外部 Agent 只读 MVP', () => {
         })
       ).status,
     ).toBe(200)
+  })
+
+  it('创建脑图权限独立且默认关闭，五类写操作授权不会授予它', async () => {
+    const { app, maps, request, connect, post } = await fixture()
+    const plain = await connect({ scopeMode: 'all', mapIds: [] })
+    expect(plain.body.connection.allowCreateMap).toBe(false)
+    const denied = await proposeNewMap(
+      request,
+      plain.body.credential as string,
+      'req-create-perm-01',
+      { title: '权限测试新图', nodes: [{ text: '分支' }] },
+    )
+    expect(denied.status).toBe(403)
+    expect(((await denied.json()) as any).code).toBe('FORBIDDEN')
+
+    const auto = await connect({
+      mapIds: [maps.mapA],
+      writePolicy: { text: 'auto', add: 'auto', delete: 'auto', move: 'auto', marker: 'auto' },
+    })
+    expect(auto.body.connection.allowCreateMap).toBe(false)
+    const stillDenied = await proposeNewMap(
+      request,
+      auto.body.credential as string,
+      'req-create-perm-02',
+      { title: '权限测试新图 2', nodes: [{ text: '分支' }] },
+    )
+    expect(stillDenied.status).toBe(403)
+
+    const enabled = await post(
+      `/api/agent/connections/${auto.body.connection.id}/settings`,
+      { allowCreateMap: true },
+      auto.auth.cookie,
+      auto.auth.csrf,
+    )
+    expect(enabled.status).toBe(200)
+    const enabledBody = (await enabled.json()) as any
+    expect(enabledBody.connection.allowCreateMap).toBe(true)
+    expect(enabledBody.connection.writePolicy).toMatchObject({
+      text: 'auto',
+      add: 'auto',
+      delete: 'auto',
+      move: 'auto',
+      marker: 'auto',
+    })
+    const allowed = await proposeNewMap(
+      request,
+      auto.body.credential as string,
+      'req-create-perm-03',
+      { title: '权限测试新图 3', nodes: [{ text: '分支' }] },
+    )
+    expect(allowed.status).toBe(201)
+    const allowedBody = (await allowed.json()) as any
+    expect(allowedBody.kind).toBe('create_map')
+    expect(allowedBody.status).toBe('pending')
+
+    const disabled = await post(
+      `/api/agent/connections/${auto.body.connection.id}/settings`,
+      { allowCreateMap: false },
+      auto.auth.cookie,
+      auto.auth.csrf,
+    )
+    expect(disabled.status).toBe(200)
+    const stillPending = await post(
+      `/api/agent/proposals/${allowedBody.proposalId}/decision`,
+      { decision: 'apply' },
+      auto.auth.cookie,
+      auto.auth.csrf,
+    )
+    expect(stillPending.status).toBe(403)
+    expect(
+      Object.values(loadState(app.database.sql).space.maps).some(
+        (map) => map.title === '权限测试新图 3',
+      ),
+    ).toBe(false)
+    const log = (await (
+      await request('/api/agent/access-log', { headers: { cookie: auto.auth.cookie } })
+    ).json()) as any
+    expect(
+      log.entries.some(
+        (entry: any) =>
+          entry.action === 'connection_settings' && entry.target.includes('创建脑图授权'),
+      ),
+    ).toBe(true)
+  })
+
+  it('创建新脑图：确认前不创建，确认后标题与树生效并自动加入连接范围', async () => {
+    const { app, maps, request, connect, read, post } = await fixture()
+    const title = '会议计划新图'
+    const nodes = [
+      { text: '第一章', children: [{ text: '背景' }, { text: '目标' }] },
+      { text: '第二章' },
+    ]
+    const created = await connect({ mapIds: [maps.mapA], allowCreateMap: true })
+    const credential = created.body.credential as string
+    const auth = created.auth
+    const proposed = await proposeNewMap(request, credential, 'req-create-map-01', {
+      title,
+      summary: '创建会议计划',
+      nodes,
+    })
+    expect(proposed.status).toBe(201)
+    const proposedBody = (await proposed.json()) as any
+    expect(proposedBody).toMatchObject({ status: 'pending', kind: 'create_map' })
+    const proposalId = proposedBody.proposalId as string
+    expect(
+      Object.values(loadState(app.database.sql).space.maps).some((map) => map.title === title),
+    ).toBe(false)
+
+    const listed = (await (
+      await request('/api/agent/proposals', { headers: { cookie: auth.cookie } })
+    ).json()) as any
+    const proposal = listed.proposals.find((item: any) => item.id === proposalId)
+    expect(proposal).toMatchObject({ kind: 'create_map', mapTitle: title, summary: '创建会议计划' })
+    expect(proposal.items.map((item: any) => item.after)).toEqual([
+      '第一章',
+      '背景',
+      '目标',
+      '第二章',
+    ])
+    expect(proposal.items[1].parentId).toBe(proposal.items[0].nodeId)
+    expect(proposal.items[3].parentId).toBe(proposal.rootId)
+
+    const connectionsBefore = (await (
+      await request('/api/agent/connections', { headers: { cookie: auth.cookie } })
+    ).json()) as any
+    expect(connectionsBefore.connections[0].mapIds).toEqual([maps.mapA])
+
+    const applied = await post(
+      `/api/agent/proposals/${proposalId}/decision`,
+      { decision: 'apply' },
+      auth.cookie,
+      auth.csrf,
+    )
+    expect(applied.status).toBe(200)
+    const appliedBody = (await applied.json()) as any
+    expect(appliedBody).toMatchObject({ ok: true, status: 'applied' })
+    const newMapId = appliedBody.createdMapId as string
+    const state = loadState(app.database.sql)
+    const newMap = state.space.maps[newMapId]
+    expect(newMap.title).toBe(title)
+    expect(newMap.nodes[newMap.rootId].text).toBe(title)
+    expect(Object.keys(newMap.nodes)).toHaveLength(5)
+    expect(newMap.history).toHaveLength(0)
+    const rootChildren = Object.values(newMap.nodes)
+      .filter((node) => node.parentId === newMap.rootId)
+      .sort((a, b) => a.order - b.order)
+    expect(rootChildren.map((node) => node.text)).toEqual(['第一章', '第二章'])
+    const chapter = rootChildren[0]
+    expect(
+      Object.values(newMap.nodes)
+        .filter((node) => node.parentId === chapter.id)
+        .sort((a, b) => a.order - b.order)
+        .map((node) => node.text),
+    ).toEqual(['背景', '目标'])
+
+    const connectionsAfter = (await (
+      await request('/api/agent/connections', { headers: { cookie: auth.cookie } })
+    ).json()) as any
+    expect(connectionsAfter.connections[0].mapIds.sort()).toEqual([maps.mapA, newMapId].sort())
+    const mapsList = await read(credential, {
+      apiVersion: 1,
+      requestId: 'req-create-map-read-1',
+      action: 'mindme_list_maps',
+      params: {},
+    })
+    expect(mapsList.status).toBe(200)
+    const mapsBody = await mapsList.json()
+    expect((mapsBody.data.maps as { id: string }[]).map((map) => map.id).sort()).toEqual(
+      [maps.mapA, newMapId].sort(),
+    )
+    const subtree = await read(credential, {
+      apiVersion: 1,
+      requestId: 'req-create-map-read-2',
+      action: 'mindme_get_subtree',
+      params: { mapId: newMapId, nodeId: newMap.rootId, depth: 2 },
+    })
+    expect(subtree.status).toBe(200)
+    const write = await request('/api/agent/propose', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${credential}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        apiVersion: 1,
+        requestId: 'req-create-map-write-1',
+        action: 'mindme_propose_changes',
+        params: {
+          mapId: newMapId,
+          summary: '验证创建权限不授予自动写入',
+          ops: [{ type: 'add', parentId: newMap.rootId, text: '不能自动写入' }],
+        },
+      }),
+    })
+    expect(write.status).toBe(403)
+  })
+
+  it('创建新脑图后读取仍遵循原读取确认方式', async () => {
+    const { app, maps, request, connect, read, post } = await fixture()
+    const created = await connect({
+      mapIds: [maps.mapA],
+      confirmMode: 'confirm',
+      allowCreateMap: true,
+    })
+    const credential = created.body.credential as string
+    const auth = created.auth
+    const proposed = await proposeNewMap(request, credential, 'req-create-confirm-01', {
+      title: '确认读取新图',
+      nodes: [],
+    })
+    expect(proposed.status).toBe(201)
+    const proposalId = ((await proposed.json()) as any).proposalId as string
+    const applied = await post(
+      `/api/agent/proposals/${proposalId}/decision`,
+      { decision: 'apply' },
+      auth.cookie,
+      auth.csrf,
+    )
+    expect(applied.status).toBe(200)
+    const newMapId = ((await applied.json()) as any).createdMapId as string
+    const newRootId = loadState(app.database.sql).space.maps[newMapId].rootId
+    const confirmation = await read(credential, {
+      apiVersion: 1,
+      requestId: 'req-create-confirm-read-1',
+      action: 'mindme_get_subtree',
+      params: { mapId: newMapId, nodeId: newRootId, depth: 0 },
+    })
+    expect(confirmation.status).toBe(202)
+    expect(((await confirmation.json()) as any).data).toBeUndefined()
+  })
+
+  it('创建提案确认时可改文字、排除节点，也允许只创建标题根节点', async () => {
+    const { app, maps, request, connect, post } = await fixture()
+    const created = await connect({ mapIds: [maps.mapA], allowCreateMap: true })
+    const credential = created.body.credential as string
+    const auth = created.auth
+
+    const proposed = await proposeNewMap(request, credential, 'req-create-edit-01', {
+      title: '可编辑树',
+      nodes: [{ text: '甲', children: [{ text: '甲一' }] }, { text: '乙' }],
+    })
+    expect(proposed.status).toBe(201)
+    const proposalId = ((await proposed.json()) as any).proposalId as string
+    const listed = (await (
+      await request('/api/agent/proposals', { headers: { cookie: auth.cookie } })
+    ).json()) as any
+    const proposal = listed.proposals.find((item: any) => item.id === proposalId)
+    const first = proposal.items.find((item: any) => item.after === '甲')
+    const applied = await post(
+      `/api/agent/proposals/${proposalId}/decision`,
+      {
+        decision: 'apply',
+        ops: [{ type: 'add', nodeId: first.nodeId, parentId: first.parentId, text: '甲（已改）' }],
+      },
+      auth.cookie,
+      auth.csrf,
+    )
+    expect(applied.status).toBe(200)
+    const appliedBody = (await applied.json()) as any
+    const edited = loadState(app.database.sql).space.maps[appliedBody.createdMapId]
+    expect(Object.keys(edited.nodes)).toHaveLength(2)
+    expect(
+      Object.values(edited.nodes)
+        .map((node) => node.text)
+        .sort(),
+    ).toEqual(['可编辑树', '甲（已改）'].sort())
+
+    const rootOnly = await proposeNewMap(request, credential, 'req-create-edit-02', {
+      title: '仅标题图',
+      nodes: [{ text: '不会保留' }],
+    })
+    expect(rootOnly.status).toBe(201)
+    const rootOnlyId = ((await rootOnly.json()) as any).proposalId as string
+    const rootApplied = await post(
+      `/api/agent/proposals/${rootOnlyId}/decision`,
+      { decision: 'apply', ops: [] },
+      auth.cookie,
+      auth.csrf,
+    )
+    expect(rootApplied.status).toBe(200)
+    const rootMap = loadState(app.database.sql).space.maps[
+      ((await rootApplied.json()) as any).createdMapId
+    ]
+    expect(Object.keys(rootMap.nodes)).toHaveLength(1)
+    expect(rootMap.nodes[rootMap.rootId].text).toBe('仅标题图')
+  })
+
+  it('拒绝、过期与重名冲突不创建脑图；范围变化不取消待确认创建提案', async () => {
+    const { app, maps, request, connect, post } = await fixture()
+    const created = await connect({ mapIds: [maps.mapA], allowCreateMap: true })
+    const credential = created.body.credential as string
+    const auth = created.auth
+    const noMap = (title: string) =>
+      !Object.values(loadState(app.database.sql).space.maps).some((map) => map.title === title)
+
+    const denied = await proposeNewMap(request, credential, 'req-create-deny-01', {
+      title: '拒绝的新图',
+      nodes: [],
+    })
+    const deniedId = ((await denied.json()) as any).proposalId as string
+    expect(
+      (
+        await post(
+          `/api/agent/proposals/${deniedId}/decision`,
+          { decision: 'deny' },
+          auth.cookie,
+          auth.csrf,
+        )
+      ).status,
+    ).toBe(200)
+    expect(noMap('拒绝的新图')).toBe(true)
+
+    const expired = await proposeNewMap(request, credential, 'req-create-expire-01', {
+      title: '过期的新图',
+      nodes: [],
+    })
+    const expiredId = ((await expired.json()) as any).proposalId as string
+    app.database.sql.exec('UPDATE agent_proposals SET expires_at=1 WHERE id=?', expiredId)
+    expect(
+      (
+        await post(
+          `/api/agent/proposals/${expiredId}/decision`,
+          { decision: 'apply' },
+          auth.cookie,
+          auth.csrf,
+        )
+      ).status,
+    ).toBe(409)
+    expect(noMap('过期的新图')).toBe(true)
+
+    const duplicate = await proposeNewMap(request, credential, 'req-create-dup-01', {
+      title: '脑图甲',
+      nodes: [],
+    })
+    expect(duplicate.status).toBe(400)
+
+    const pending = await proposeNewMap(request, credential, 'req-create-conflict-01', {
+      title: '冲突的新图',
+      nodes: [{ text: '冲突节点' }],
+    })
+    const pendingId = ((await pending.json()) as any).proposalId as string
+    const pendingData = (await (
+      await request('/api/agent/proposals', { headers: { cookie: auth.cookie } })
+    ).json()) as any
+    const pendingItems = pendingData.proposals.find((item: any) => item.id === pendingId).items
+    const pendingOps = pendingItems.map((item: any) => ({
+      type: 'add',
+      nodeId: item.nodeId,
+      parentId: item.parentId,
+      text: item.after,
+    }))
+    const current = loadState(app.database.sql)
+    const next = createMap(current.space, '冲突的新图', ctx(9800))
+    const synced = app.space.sync(
+      current.seq,
+      [operation(current.space, next, 'other-device', 9800, 1, current.seq)],
+      Date.now(),
+    )
+    expect(synced.results[0]?.status).toBe('accepted')
+    const conflict = await post(
+      `/api/agent/proposals/${pendingId}/decision`,
+      { decision: 'apply', ops: pendingOps },
+      auth.cookie,
+      auth.csrf,
+    )
+    expect(conflict.status).toBe(409)
+    expect(((await conflict.json()) as any).code).toBe('PROPOSAL_CONFLICT')
+    const listed = (await (
+      await request('/api/agent/proposals', { headers: { cookie: auth.cookie } })
+    ).json()) as any
+    expect(
+      listed.conflicts.some(
+        (item: any) =>
+          item.id === pendingId &&
+          item.kind === 'create_map' &&
+          item.conflictReason.includes('名称'),
+      ),
+    ).toBe(true)
+
+    const acrossScope = await proposeNewMap(request, credential, 'req-create-scope-01', {
+      title: '跨范围仍可创建',
+      nodes: [],
+    })
+    const acrossScopeId = ((await acrossScope.json()) as any).proposalId as string
+    expect(
+      (
+        await post(
+          `/api/agent/connections/${created.body.connection.id}/settings`,
+          { scopeMode: 'specific', mapIds: [maps.mapB] },
+          auth.cookie,
+          auth.csrf,
+        )
+      ).status,
+    ).toBe(200)
+    const afterScope = (await (
+      await request('/api/agent/proposals', { headers: { cookie: auth.cookie } })
+    ).json()) as any
+    expect(afterScope.proposals.some((item: any) => item.id === acrossScopeId)).toBe(true)
+    const appliedAcross = await post(
+      `/api/agent/proposals/${acrossScopeId}/decision`,
+      { decision: 'apply' },
+      auth.cookie,
+      auth.csrf,
+    )
+    expect(appliedAcross.status).toBe(200)
+    const acrossMapId = ((await appliedAcross.json()) as any).createdMapId as string
+    const connections = (await (
+      await request('/api/agent/connections', { headers: { cookie: auth.cookie } })
+    ).json()) as any
+    expect(connections.connections[0].mapIds.sort()).toEqual([maps.mapB, acrossMapId].sort())
+  })
+
+  it('创建新脑图请求校验标题、节点文字、树深度与节点数上限', async () => {
+    const { app, maps, request, connect } = await fixture()
+    const created = await connect({ mapIds: [maps.mapA], allowCreateMap: true })
+    const credential = created.body.credential as string
+    for (const params of [
+      { nodes: [] },
+      { title: '缺少节点数组' },
+      { title: '', nodes: [] },
+      { title: 'x'.repeat(20001), nodes: [] },
+      { title: '未知字段图', nodes: [], extra: true },
+      { title: '节点格式图', nodes: ['不是对象'] },
+      { title: '节点文字过长图', nodes: [{ text: 'x'.repeat(2001) }] },
+    ])
+      expect(
+        (
+          await proposeNewMap(
+            request,
+            credential,
+            `req-create-bad-${Math.random().toString(36).slice(2, 10)}`,
+            params,
+          )
+        ).status,
+      ).toBe(400)
+
+    const flat = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({ text: `节点 ${index}` }))
+    expect(
+      (
+        await proposeNewMap(request, credential, 'req-create-limit-501', {
+          title: '节点数超限图',
+          nodes: flat(501),
+        })
+      ).status,
+    ).toBe(413)
+    expect(
+      (
+        await proposeNewMap(request, credential, 'req-create-limit-500', {
+          title: '节点数上限图',
+          nodes: flat(500),
+        })
+      ).status,
+    ).toBe(201)
+
+    const chain = (depth: number) => {
+      let nodes = [{ text: '末端' }]
+      for (let index = 1; index < depth; index++)
+        nodes = [{ text: `第 ${index} 层`, children: nodes }]
+      return nodes
+    }
+    expect(
+      (
+        await proposeNewMap(request, credential, 'req-create-depth-32', {
+          title: '树深上限图',
+          nodes: chain(32),
+        })
+      ).status,
+    ).toBe(201)
+    expect(
+      (
+        await proposeNewMap(request, credential, 'req-create-depth-33', {
+          title: '树深超限图',
+          nodes: chain(33),
+        })
+      ).status,
+    ).toBe(413)
+
+    const beforeFull = loadState(app.database.sql)
+    let almostFull = beforeFull.space
+    while (Object.keys(almostFull.maps).length < LIMITS.maps)
+      almostFull = createMap(
+        almostFull,
+        `填充图 ${Object.keys(almostFull.maps).length}`,
+        ctx(20000),
+      )
+    const filled = app.space.sync(
+      beforeFull.seq,
+      [operation(beforeFull.space, almostFull, 'fill-maps', 20000, 1, beforeFull.seq)],
+      Date.now(),
+    )
+    expect(filled.results[0]?.status).toBe('accepted')
+    expect(
+      (
+        await proposeNewMap(request, credential, 'req-create-map-limit', {
+          title: '第 201 张图',
+          nodes: [],
+        })
+      ).status,
+    ).toBe(413)
   })
 })
