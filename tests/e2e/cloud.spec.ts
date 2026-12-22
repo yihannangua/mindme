@@ -963,3 +963,149 @@ test('外部 Agent 创建新脑图提案需在 Mindme 确认，确认后可改�
     await context.close()
   }
 })
+
+test('外部 Agent 分支写入范围：设置、越界拒绝、分支移动暂停与确认恢复', async ({ browser }) => {
+  const context = await browser.newContext()
+  try {
+    const session = await login(context)
+    const headers = { origin: base, 'X-CSRF-Token': session.csrf }
+    const sync = (since: number, operations: unknown[]) =>
+      context.request.post(`${base}/api/sync`, {
+        headers,
+        data: { schemaVersion: 1, since, operations },
+      })
+    const initial = await (await sync(0, [])).json()
+    const { createMap, makeNode } = await import('../../src/domain/model')
+    const { diffSpace } = await import('../../src/domain/operations')
+    const { execute } = await import('../../src/domain/commands')
+    const now = Date.now()
+    const mapTitle = `分支范围-${now}`
+    let space = createMap(initial.space, mapTitle, { now, id: () => crypto.randomUUID() })
+    const map = Object.values(space.maps).find((candidate) => candidate.title === mapTitle)!
+    const branchId = crypto.randomUUID()
+    const outsideId = crypto.randomUUID()
+    space.maps[map.id].nodes[branchId] = makeNode(branchId, map.rootId, '允许分支', 0)
+    space.maps[map.id].nodes[outsideId] = makeNode(outsideId, map.rootId, '范围外分支', 1)
+    const createdSpace = await sync(initial.seq, [
+      {
+        schemaVersion: 1,
+        opId: crypto.randomUUID(),
+        stamp: { deviceId: crypto.randomUUID(), deviceSeq: 1, at: now, uncertainty: 0 },
+        baseRevision: initial.seq,
+        state: 'pending',
+        attempts: 0,
+        changes: diffSpace(initial.space, space),
+      },
+    ])
+    expect(createdSpace.status()).toBe(200)
+
+    const connectionName = `分支范围连接-${now}`
+    const connectionResponse = await context.request.post(`${base}/api/agent/connections`, {
+      headers,
+      data: {
+        name: connectionName,
+        clientType: 'other',
+        scopeMode: 'all',
+        mapIds: [],
+        confirmMode: 'direct',
+        expiresInDays: null,
+        acknowledgeExternal: true,
+        writePolicy: { text: 'confirm' },
+      },
+    })
+    expect(connectionResponse.status()).toBe(201)
+    const connected = (await connectionResponse.json()) as {
+      credential: string
+      connection: { id: string }
+    }
+    const credential = connected.credential
+
+    const page = await context.newPage()
+    await page.goto(base)
+    await expect(page.getByRole('button', { name: '已同步', exact: true })).toBeVisible({
+      timeout: 20000,
+    })
+    await page.getByRole('button', { name: 'Agent 连接', exact: true }).click()
+    const card = page.locator('.agent-connection').filter({ hasText: connectionName })
+    await expect(card).toBeVisible({ timeout: 20000 })
+    await expect(card).toContainText('写入范围：整图')
+    await card.getByRole('button', { name: '编辑设置', exact: true }).click()
+    await card.getByLabel('编辑连接：写入范围', { exact: true }).selectOption('branch')
+    await card
+      .getByLabel('编辑连接：添加写入分支', { exact: true })
+      .selectOption(`${map.id}:${branchId}`)
+    await card.getByRole('button', { name: '保存设置', exact: true }).click()
+    await expect(card.getByRole('button', { name: '编辑设置', exact: true })).toBeVisible({
+      timeout: 20000,
+    })
+    await expect(card).toContainText('写入范围：')
+    await expect(card).toContainText('允许分支')
+
+    const connections = (await (
+      await context.request.get(`${base}/api/agent/connections`)
+    ).json()) as {
+      connections: {
+        id: string
+        writeScopeMode: string
+        writeScopeBranches: { mapId: string; nodeId: string }[]
+      }[]
+    }
+    const configured = connections.connections.find(
+      (candidate) => candidate.id === connected.connection.id,
+    )
+    expect(configured?.writeScopeMode).toBe('branch')
+    expect(configured?.writeScopeBranches).toEqual([{ mapId: map.id, nodeId: branchId }])
+
+    const proposeText = (requestId: string, nodeId: string, text: string) =>
+      context.request.post(`${base}/api/agent/propose`, {
+        headers: { authorization: `Bearer ${credential}` },
+        data: {
+          apiVersion: 1,
+          requestId,
+          action: 'mindme_propose_changes',
+          params: {
+            mapId: map.id,
+            summary: '端到端分支范围测试',
+            ops: [{ type: 'text', nodeId, text }],
+          },
+        },
+      })
+    expect((await proposeText(`req-e2e-scope-in-${now}`, branchId, '范围内改写')).status()).toBe(
+      201,
+    )
+    const outside = await proposeText(`req-e2e-scope-out-${now}`, outsideId, '范围外改写')
+    expect(outside.status()).toBe(403)
+    expect((await outside.json()).code).toBe('WRITE_SCOPE_VIOLATION')
+
+    const latest = await (await sync(0, [])).json()
+    const moved = execute(
+      latest.space,
+      map.id,
+      { type: 'reparent', nodeId: branchId, parentId: outsideId },
+      { now: now + 1, id: () => crypto.randomUUID() },
+    ).space
+    const moveResponse = await sync(latest.seq, [
+      {
+        schemaVersion: 1,
+        opId: crypto.randomUUID(),
+        stamp: { deviceId: crypto.randomUUID(), deviceSeq: 1, at: now + 1, uncertainty: 0 },
+        baseRevision: latest.seq,
+        state: 'pending',
+        attempts: 0,
+        changes: diffSpace(latest.space, moved),
+      },
+    ])
+    expect(moveResponse.status()).toBe(200)
+    await expect(card).toContainText('写入已暂停', { timeout: 20000 })
+    const paused = await proposeText(`req-e2e-scope-paused-${now}`, branchId, '暂停中')
+    expect(paused.status()).toBe(403)
+    expect((await paused.json()).code).toBe('WRITE_SCOPE_PAUSED')
+    await card.getByRole('button', { name: '确认分支新位置并恢复写入', exact: true }).click()
+    await expect(card).not.toContainText('写入已暂停', { timeout: 20000 })
+    expect((await proposeText(`req-e2e-scope-after-${now}`, branchId, '确认后改写')).status()).toBe(
+      201,
+    )
+  } finally {
+    await context.close()
+  }
+})

@@ -649,6 +649,13 @@ describe('外部 Agent 按操作写入策略', () => {
       expect(connection?.writePolicy).toEqual(policy({ text: 'confirm', add: 'confirm' }))
       expect(connection?.writeLimits).toEqual({ singleNodes: 500, dailyNodes: 1000 })
       expect(connection?.allowCreateMap).toBe(false)
+      expect(connection?.writeScope).toEqual({ mode: 'all', branches: [] })
+      expect(
+        database.sql
+          .exec<{ name: string }>('PRAGMA table_info(agent_connections)')
+          .toArray()
+          .some((column) => column.name === 'write_scope'),
+      ).toBe(true)
     } finally {
       database.close()
     }
@@ -734,5 +741,480 @@ describe('外部 Agent 按操作写入策略', () => {
       affectedNodes: null,
       result: 'ok',
     })
+  })
+})
+
+describe('分支级写入范围', () => {
+  it('默认整图，可创建指定分支并拒绝非法分支配置', async () => {
+    const { connect, maps } = await fixture()
+    const plain = await connect()
+    expect(plain.body.connection.writeScopeMode).toBe('all')
+    expect(plain.body.connection.writeScopeBranches).toEqual([])
+    expect(plain.body.connection.writeScopePaused).toBe(false)
+
+    const branch = await connect({
+      writeScopeMode: 'branch',
+      writeScopeBranches: [{ mapId: maps.mapId, nodeId: maps.childId }],
+    })
+    expect(branch.status).toBe(201)
+    expect(branch.body.connection.writeScopeMode).toBe('branch')
+    expect(branch.body.connection.writeScopeBranches).toEqual([
+      { mapId: maps.mapId, nodeId: maps.childId },
+    ])
+    expect(branch.body.connection.writeScopePaused).toBe(false)
+
+    const scoped = { scopeMode: 'specific', mapIds: [maps.mapId] }
+    const invalid = [
+      { ...scoped, writeScopeMode: 'branch', writeScopeBranches: [] },
+      { ...scoped, writeScopeMode: 'branch' },
+      {
+        ...scoped,
+        writeScopeMode: 'all',
+        writeScopeBranches: [{ mapId: maps.mapId, nodeId: maps.childId }],
+      },
+      {
+        ...scoped,
+        writeScopeMode: 'branch',
+        writeScopeBranches: [{ mapId: maps.mapId, nodeId: 'missing-node' }],
+      },
+      {
+        ...scoped,
+        writeScopeMode: 'branch',
+        writeScopeBranches: [{ mapId: 'missing-map', nodeId: maps.childId }],
+      },
+      {
+        ...scoped,
+        writeScopeMode: 'branch',
+        writeScopeBranches: [
+          { mapId: maps.mapId, nodeId: maps.childId },
+          { mapId: maps.mapId, nodeId: maps.childId },
+        ],
+      },
+      {
+        ...scoped,
+        writeScopeMode: 'branch',
+        writeScopeBranches: [{ mapId: maps.mapId, nodeId: maps.childId, extra: 1 }],
+      },
+      { ...scoped, writeScopeMode: 'weird' },
+    ]
+    for (const [index, body] of invalid.entries()) {
+      const result = await connect(body)
+      expect(result.status, `invalid[${index}]`).toBe(400)
+    }
+  })
+
+  it('指定分支限制五类写入，读取范围不变', async () => {
+    const { connect, propose, request, maps } = await fixture()
+    const created = await connect({
+      writeScopeMode: 'branch',
+      writeScopeBranches: [{ mapId: maps.mapId, nodeId: maps.childId }],
+      writePolicy: policy({
+        text: 'confirm',
+        add: 'confirm',
+        delete: 'confirm',
+        move: 'confirm',
+        marker: 'confirm',
+      }),
+    })
+    expect(created.status).toBe(201)
+    expect(created.body.connection.writePolicy).toMatchObject({
+      text: 'confirm',
+      add: 'confirm',
+      delete: 'confirm',
+      move: 'confirm',
+      marker: 'confirm',
+    })
+    const credential = created.body.credential as string
+    const write = (requestId: string, ops: unknown[]) =>
+      propose(credential, requestId, ops as any[])
+
+    expect(
+      (
+        await write('req-scope-add-in', [
+          { type: 'add', parentId: maps.childId, text: '分支内新增' },
+        ])
+      ).status,
+    ).toBe(201)
+    expect(
+      (
+        await write('req-scope-add-out', [
+          { type: 'add', parentId: maps.rootId, text: '范围外新增' },
+        ])
+      ).status,
+    ).toBe(403)
+    expect(
+      (
+        await write('req-scope-text-in', [
+          { type: 'text', nodeId: maps.grandId, text: '分支内改字' },
+        ])
+      ).status,
+    ).toBe(201)
+    expect(
+      (
+        await write('req-scope-text-out', [
+          { type: 'text', nodeId: maps.secondId, text: '分支外改字' },
+        ])
+      ).status,
+    ).toBe(403)
+    expect(
+      (
+        await write('req-scope-marker-in', [
+          { type: 'marker', nodeId: maps.childId, category: 'priority', value: '1' },
+        ])
+      ).status,
+    ).toBe(201)
+    expect(
+      (
+        await write('req-scope-marker-out', [
+          { type: 'marker', nodeId: maps.secondId, category: 'priority', value: '1' },
+        ])
+      ).status,
+    ).toBe(403)
+    expect(
+      (await write('req-scope-delete-in', [{ type: 'delete', nodeId: maps.grandId }])).status,
+    ).toBe(201)
+    expect(
+      (await write('req-scope-delete-out', [{ type: 'delete', nodeId: maps.secondId }])).status,
+    ).toBe(403)
+    // 同一父节点内重排分支根不改变成员范围；跨到分支外则拒绝。
+    expect(
+      (
+        await write('req-scope-move-reorder', [
+          { type: 'move', nodeId: maps.childId, parentId: maps.rootId, index: 2 },
+        ])
+      ).status,
+    ).toBe(201)
+    expect(
+      (
+        await write('req-scope-move-out', [
+          { type: 'move', nodeId: maps.grandId, parentId: maps.rootId, index: 1 },
+        ])
+      ).status,
+    ).toBe(403)
+    expect(
+      (
+        await write('req-scope-move-in', [
+          { type: 'move', nodeId: maps.secondId, parentId: maps.childId, index: 0 },
+        ])
+      ).status,
+    ).toBe(403)
+    expect(
+      (
+        await write('req-scope-tree-in', [
+          {
+            type: 'add_tree',
+            parentId: maps.childId,
+            nodes: [{ text: '分支内树', children: [{ text: '子节点' }] }],
+          },
+        ])
+      ).status,
+    ).toBe(201)
+    expect(
+      (
+        await write('req-scope-tree-out', [
+          { type: 'add_tree', parentId: maps.rootId, nodes: [{ text: '分支外树' }] },
+        ])
+      ).status,
+    ).toBe(403)
+    const violation = await write('req-scope-code', [
+      { type: 'text', nodeId: maps.secondId, text: '再次越界' },
+    ])
+    expect(violation.status).toBe(403)
+    expect(((await violation.json()) as any).code).toBe('WRITE_SCOPE_VIOLATION')
+
+    const readResponse = await request('/api/agent/read', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${credential}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        apiVersion: 1,
+        requestId: 'req-scope-read-1',
+        action: 'mindme_get_subtree',
+        params: { mapId: maps.mapId, nodeId: maps.secondId, depth: 0 },
+      }),
+    })
+    expect(readResponse.status).toBe(200)
+    expect(
+      ((await readResponse.json()) as any).data.nodes.some(
+        (node: any) => node.id === maps.secondId,
+      ),
+    ).toBe(true)
+  })
+
+  it('授权分支根被移动后暂停写入，人工确认后才恢复', async () => {
+    const { app, connect, post, propose, request, changeOtherDevice, maps } = await fixture()
+    const created = await connect({
+      writeScopeMode: 'branch',
+      writeScopeBranches: [{ mapId: maps.mapId, nodeId: maps.childId }],
+      writePolicy: policy({ text: 'confirm', add: 'confirm' }),
+    })
+    const credential = created.body.credential as string
+    const pending = await propose(credential, 'req-scope-pause-1', [
+      { type: 'text', nodeId: maps.childId, text: '移动前提交' },
+    ])
+    expect(pending.status).toBe(201)
+    const pendingId = ((await pending.json()) as any).proposalId as string
+    changeOtherDevice({ type: 'reparent', nodeId: maps.childId, parentId: maps.secondId })
+    const listed = (await (
+      await request('/api/agent/connections', { headers: { cookie: created.auth.cookie } })
+    ).json()) as any
+    expect(
+      listed.connections.find((item: any) => item.id === created.body.connection.id)
+        .writeScopePaused,
+    ).toBe(true)
+    const blocked = await propose(credential, 'req-scope-pause-2', [
+      { type: 'text', nodeId: maps.grandId, text: '暂停期间' },
+    ])
+    expect(blocked.status).toBe(403)
+    expect(((await blocked.json()) as any).code).toBe('WRITE_SCOPE_PAUSED')
+    const blockedApply = await post(
+      `/api/agent/proposals/${pendingId}/decision`,
+      { decision: 'apply' },
+      created.auth,
+    )
+    expect(blockedApply.status).toBe(403)
+    expect(((await blockedApply.json()) as any).code).toBe('WRITE_SCOPE_PAUSED')
+    const pendingList = (await (
+      await request('/api/agent/proposals', { headers: { cookie: created.auth.cookie } })
+    ).json()) as any
+    expect(pendingList.proposals.some((item: any) => item.id === pendingId)).toBe(true)
+
+    const confirmed = await post(
+      `/api/agent/connections/${created.body.connection.id}/write-scope/confirm`,
+      {},
+      created.auth,
+    )
+    expect(confirmed.status).toBe(200)
+    expect(((await confirmed.json()) as any).connection.writeScopePaused).toBe(false)
+    const applied = await post(
+      `/api/agent/proposals/${pendingId}/decision`,
+      { decision: 'apply' },
+      created.auth,
+    )
+    expect(applied.status).toBe(200)
+    expect(loadState(app.database.sql).space.maps[maps.mapId].nodes[maps.childId].text).toBe(
+      '移动前提交',
+    )
+    const log = (await (
+      await request('/api/agent/access-log', { headers: { cookie: created.auth.cookie } })
+    ).json()) as any
+    expect(
+      log.entries.some(
+        (entry: any) =>
+          entry.action === 'write_scope_confirm' &&
+          entry.connectionId === created.body.connection.id,
+      ),
+    ).toBe(true)
+  })
+
+  it('授权分支节点消失时暂停且不能直接确认，需要重新选择写入范围', async () => {
+    const { connect, post, request, changeOtherDevice, maps } = await fixture()
+    const created = await connect({
+      writeScopeMode: 'branch',
+      writeScopeBranches: [{ mapId: maps.mapId, nodeId: maps.childId }],
+      writePolicy: policy({ add: 'confirm' }),
+    })
+    changeOtherDevice({ type: 'delete', nodeId: maps.childId })
+    const listed = (await (
+      await request('/api/agent/connections', { headers: { cookie: created.auth.cookie } })
+    ).json()) as any
+    expect(
+      listed.connections.find((item: any) => item.id === created.body.connection.id)
+        .writeScopePaused,
+    ).toBe(true)
+    const confirmed = await post(
+      `/api/agent/connections/${created.body.connection.id}/write-scope/confirm`,
+      {},
+      created.auth,
+    )
+    expect(confirmed.status).toBe(409)
+    expect(((await confirmed.json()) as any).code).toBe('WRITE_SCOPE_UNAVAILABLE')
+    const reset = await post(
+      `/api/agent/connections/${created.body.connection.id}/settings`,
+      { writeScopeMode: 'all' },
+      created.auth,
+    )
+    expect(reset.status).toBe(200)
+    expect(((await reset.json()) as any).connection.writeScopePaused).toBe(false)
+  })
+
+  it('授权分支的上级路径变化也按稳定节点 ID 检测为暂停', async () => {
+    const { connect, post, propose, request, changeOtherDevice, maps } = await fixture()
+    const created = await connect({
+      writeScopeMode: 'branch',
+      writeScopeBranches: [{ mapId: maps.mapId, nodeId: maps.grandId }],
+      writePolicy: policy({ text: 'confirm' }),
+    })
+    changeOtherDevice({ type: 'reparent', nodeId: maps.childId, parentId: maps.secondId })
+    const listed = (await (
+      await request('/api/agent/connections', { headers: { cookie: created.auth.cookie } })
+    ).json()) as any
+    expect(
+      listed.connections.find((item: any) => item.id === created.body.connection.id)
+        .writeScopePaused,
+    ).toBe(true)
+    const blocked = await propose(created.body.credential, 'req-scope-ancestor-paused', [
+      { type: 'text', nodeId: maps.grandId, text: '不应写入' },
+    ])
+    expect(blocked.status).toBe(403)
+    expect(((await blocked.json()) as any).code).toBe('WRITE_SCOPE_PAUSED')
+    const confirmed = await post(
+      `/api/agent/connections/${created.body.connection.id}/write-scope/confirm`,
+      {},
+      created.auth,
+    )
+    expect(confirmed.status).toBe(200)
+    expect(
+      (
+        await propose(created.body.credential, 'req-scope-ancestor-resumed', [
+          { type: 'text', nodeId: maps.grandId, text: '确认后写入' },
+        ])
+      ).status,
+    ).toBe(201)
+  })
+
+  it('收紧为指定分支会把越界待确认提案转为冲突，并保留范围内提案', async () => {
+    const { app, connect, post, propose, request, maps } = await fixture()
+    const created = await connect({ writePolicy: policy({ text: 'confirm' }) })
+    const credential = created.body.credential as string
+    const outside = await propose(credential, 'req-scope-conflict-out', [
+      { type: 'text', nodeId: maps.secondId, text: '范围外提案' },
+    ])
+    const inside = await propose(credential, 'req-scope-conflict-in', [
+      { type: 'text', nodeId: maps.childId, text: '范围内提案' },
+    ])
+    expect(outside.status).toBe(201)
+    expect(inside.status).toBe(201)
+    const outsideId = ((await outside.json()) as any).proposalId as string
+    const insideId = ((await inside.json()) as any).proposalId as string
+    const tightened = await post(
+      `/api/agent/connections/${created.body.connection.id}/settings`,
+      {
+        writeScopeMode: 'branch',
+        writeScopeBranches: [{ mapId: maps.mapId, nodeId: maps.childId }],
+      },
+      created.auth,
+    )
+    expect(tightened.status).toBe(200)
+    const tightenedBody = (await tightened.json()) as any
+    expect(tightenedBody.connection.writeScopeMode).toBe('branch')
+    expect(tightenedBody.connection.writeScopeBranches).toEqual([
+      { mapId: maps.mapId, nodeId: maps.childId },
+    ])
+    expect(tightenedBody.connection.writePolicy.text).toBe('confirm')
+    const listed = (await (
+      await request('/api/agent/proposals', { headers: { cookie: created.auth.cookie } })
+    ).json()) as any
+    expect(listed.proposals.some((item: any) => item.id === insideId)).toBe(true)
+    expect(listed.proposals.some((item: any) => item.id === outsideId)).toBe(false)
+    expect(listed.conflicts.find((item: any) => item.id === outsideId).conflictReason).toContain(
+      '写入分支',
+    )
+    const applied = await post(
+      `/api/agent/proposals/${insideId}/decision`,
+      { decision: 'apply' },
+      created.auth,
+    )
+    expect(applied.status).toBe(200)
+    expect(loadState(app.database.sql).space.maps[maps.mapId].nodes[maps.childId].text).toBe(
+      '范围内提案',
+    )
+  })
+
+  it('自动写入也受分支边界约束；合法移动分支锚点后记录新位置不暂停', async () => {
+    const { app, connect, post, propose, request, maps } = await fixture()
+    const created = await connect({
+      writeScopeMode: 'branch',
+      writeScopeBranches: [
+        { mapId: maps.mapId, nodeId: maps.childId },
+        { mapId: maps.mapId, nodeId: maps.secondId },
+      ],
+      writePolicy: policy({ text: 'auto', move: 'auto' }),
+    })
+    const credential = created.body.credential as string
+    const outside = await propose(credential, 'req-scope-auto-out', [
+      { type: 'text', nodeId: maps.thirdId, text: '不应写入' },
+    ])
+    expect(outside.status).toBe(403)
+    expect(((await outside.json()) as any).code).toBe('WRITE_SCOPE_VIOLATION')
+    expect(
+      (
+        await propose(credential, 'req-scope-auto-in', [
+          { type: 'text', nodeId: maps.grandId, text: '自动改字' },
+        ])
+      ).status,
+    ).toBe(200)
+
+    const blockedMove = await propose(credential, 'req-scope-auto-move-out', [
+      { type: 'move', nodeId: maps.childId, parentId: maps.thirdId, index: 0 },
+    ])
+    expect(blockedMove.status).toBe(403)
+    const moved = await propose(credential, 'req-scope-auto-move-in', [
+      { type: 'move', nodeId: maps.childId, parentId: maps.secondId, index: 0 },
+    ])
+    expect(moved.status).toBe(200)
+    expect(loadState(app.database.sql).space.maps[maps.mapId].nodes[maps.childId].parentId).toBe(
+      maps.secondId,
+    )
+    const listed = (await (
+      await request('/api/agent/connections', { headers: { cookie: created.auth.cookie } })
+    ).json()) as any
+    expect(
+      listed.connections.find((item: any) => item.id === created.body.connection.id)
+        .writeScopePaused,
+    ).toBe(false)
+    expect(
+      (
+        await propose(credential, 'req-scope-auto-after-move', [
+          { type: 'text', nodeId: maps.childId, text: '移动后仍可写' },
+        ])
+      ).status,
+    ).toBe(200)
+
+    const invalidSelection = await post(
+      `/api/agent/connections/${created.body.connection.id}/settings`,
+      {
+        writeScopeMode: 'branch',
+        writeScopeBranches: [{ mapId: maps.mapId, nodeId: 'missing' }],
+      },
+      created.auth,
+    )
+    expect(invalidSelection.status).toBe(400)
+  })
+
+  it('分支范围的实际写策略保存在 write_scope，旧版可见的 write_config 安全关闭', async () => {
+    const { app, connect, post, maps } = await fixture()
+    const created = await connect({
+      writeScopeMode: 'branch',
+      writeScopeBranches: [{ mapId: maps.mapId, nodeId: maps.childId }],
+      writePolicy: policy({ text: 'confirm', add: 'auto' }),
+    })
+    expect(created.body.connection.writePolicy).toMatchObject({ text: 'confirm', add: 'auto' })
+    const readRow = () =>
+      app.database.sql
+        .exec<{ write_config: string; write_scope: string }>(
+          'SELECT write_config, write_scope FROM agent_connections WHERE id=?',
+          created.body.connection.id,
+        )
+        .toArray()[0]
+    let row = readRow()
+    expect(JSON.parse(row.write_config).policy).toEqual(policy())
+    expect(JSON.parse(row.write_scope).config.policy).toMatchObject({
+      text: 'confirm',
+      add: 'auto',
+    })
+    expect(JSON.parse(row.write_scope).branches[0].nodeId).toBe(maps.childId)
+
+    const switched = await post(
+      `/api/agent/connections/${created.body.connection.id}/settings`,
+      { writeScopeMode: 'all' },
+      created.auth,
+    )
+    expect(switched.status).toBe(200)
+    row = readRow()
+    expect(JSON.parse(row.write_config).policy).toMatchObject({ text: 'confirm', add: 'auto' })
+    expect(JSON.parse(row.write_scope).mode).toBe('all')
   })
 })

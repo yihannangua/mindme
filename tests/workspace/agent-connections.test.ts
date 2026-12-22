@@ -44,6 +44,8 @@ describe('AgentConnections', () => {
     expect(html).toContain('可设置的图标清单（9 类 / 93 个）')
     expect(html).toContain('mindme_get_marker_catalog')
     expect(html).toContain('允许该连接提交创建新脑图提案')
+    expect(html).toContain('写入范围')
+    expect(html).toContain('指定分支')
   })
 })
 

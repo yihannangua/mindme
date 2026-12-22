@@ -102,7 +102,7 @@ const tools = [
   {
     name: 'mindme_propose_changes',
     description:
-      '提交写入操作：新增节点/整棵树、修改文字、删除节点（整棵子树）、移动节点（改父节点/同级排序）或设置/替换/清除图标。连接在 Mindme 中被授权为“自动”的操作会直接应用并返回 applied；否则生成待确认提案（仍由 Mindme 确认）。add_tree 的 nodes 数组顺序即同级顺序；常规提案单次最多新增 500 个节点、树最多 32 层，自动模式以连接的自定义限额为准。图标可先调用 mindme_get_marker_catalog 获取 category/value 与用法。',
+      '提交写入操作：新增节点/整棵树、修改文字、删除节点（整棵子树）、移动节点（改父节点/同级排序）或设置/替换/清除图标。连接在 Mindme 中被授权为“自动”的操作会直接应用并返回 applied；否则生成待确认提案（仍由 Mindme 确认）。add_tree 的 nodes 数组顺序即同级顺序；常规提案单次最多新增 500 个节点、树最多 32 层，自动模式以连接的自定义限额为准。图标可先调用 mindme_get_marker_catalog 获取 category/value 与用法。若连接设置了“指定分支”写入范围，五类操作只能落在所选分支根及其后代内（新增看父节点，移动还需目标父节点在范围内），越界返回 WRITE_SCOPE_VIOLATION；分支根被移动后连接暂停写入，需用户在 Mindme 确认新位置后才恢复（WRITE_SCOPE_PAUSED）。',
     inputSchema: {
       type: 'object',
       $defs: { proposalTreeNode: proposalTreeNodeSchema },

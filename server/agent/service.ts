@@ -15,6 +15,9 @@ import {
   normalizeCreateMapProposal,
   normalizeCreateMapOps,
   normalizeOps,
+  writeScopeAncestors,
+  writeScopeFailure,
+  writeScopePaused,
 } from './proposals'
 import type { AgentProposalRecord } from './store'
 import {
@@ -34,6 +37,9 @@ import {
   type AgentWriteMode,
   type AgentWriteOperation,
   type AgentWritePolicy,
+  type AgentWriteScope,
+  type AgentWriteScopeBranch,
+  type AgentWriteScopeMode,
 } from './store'
 import {
   AgentQueryError,
@@ -123,6 +129,62 @@ function parseWriteLimitsInput(value: unknown, base: AgentWriteLimits): AgentWri
   if (singleNodes !== null && dailyNodes !== null && singleNodes > dailyNodes)
     invalid('单次限额不能大于每日限额')
   return { singleNodes, dailyNodes }
+}
+
+const MAX_WRITE_SCOPE_BRANCHES = 100
+interface WriteScopeSelection {
+  mapId: string
+  nodeId: string
+}
+
+function parseWriteScopeMode(value: unknown): AgentWriteScopeMode {
+  if (value !== 'all' && value !== 'branch') invalid('写入范围只能是整图或指定分支')
+  return value
+}
+
+function parseWriteScopeBranches(value: unknown): WriteScopeSelection[] {
+  if (!Array.isArray(value) || value.length > MAX_WRITE_SCOPE_BRANCHES)
+    invalid(`指定写入分支最多 ${MAX_WRITE_SCOPE_BRANCHES} 个`)
+  const seen = new Set<string>()
+  const branches: WriteScopeSelection[] = []
+  for (const item of value) {
+    if (!plainObject(item)) invalid('写入分支格式不合法')
+    strictKeys(item, ['mapId', 'nodeId'], '写入分支')
+    if (!safeMapId(item.mapId) || !safeMapId(item.nodeId)) invalid('写入分支标识不合法')
+    const key = `${item.mapId}\u0000${item.nodeId}`
+    if (seen.has(key)) invalid('不能重复选择同一个写入分支')
+    seen.add(key)
+    branches.push({ mapId: item.mapId, nodeId: item.nodeId })
+  }
+  return branches
+}
+
+function sameWriteScopeSelection(scope: AgentWriteScope, branches: WriteScopeSelection[]) {
+  if (scope.mode !== 'branch' || scope.branches.length !== branches.length) return false
+  const selected = new Set(branches.map((branch) => `${branch.mapId}\u0000${branch.nodeId}`))
+  return scope.branches.every((branch) => selected.has(`${branch.mapId}\u0000${branch.nodeId}`))
+}
+
+/** 以当前树为准记录分支锚点的祖先链；授权分支必须位于连接读取范围内。 */
+function buildWriteScope(
+  state: ServerState,
+  scopeMode: 'specific' | 'all',
+  mapIds: string[],
+  branches: WriteScopeSelection[],
+): AgentWriteScope {
+  if (!branches.length) invalid('指定分支写入范围至少选择一个分支')
+  const resolved: AgentWriteScopeBranch[] = []
+  for (const branch of branches) {
+    if (scopeMode === 'specific' && !mapIds.includes(branch.mapId))
+      invalid('写入分支必须位于授权脑图范围内')
+    const map = state.space.maps[branch.mapId]
+    if (!map || map.deletedAt !== null) invalid('写入分支的脑图不存在或已在回收站')
+    if (!map.nodes[branch.nodeId]) invalid('写入分支的节点不存在')
+    const ancestors = writeScopeAncestors(map, branch.nodeId)
+    if (!ancestors) invalid('写入分支的节点结构不合法')
+    resolved.push({ mapId: branch.mapId, nodeId: branch.nodeId, ancestors })
+  }
+  return { mode: 'branch', branches: resolved }
 }
 
 /**
@@ -603,6 +665,8 @@ export class AgentService {
           'writePolicy',
           'writeLimits',
           'allowCreateMap',
+          'writeScopeMode',
+          'writeScopeBranches',
         ],
         '请求',
       )
@@ -622,13 +686,13 @@ export class AgentService {
         if (days === undefined) invalid('有效期不合法')
         expiresInDays = days
       }
+      const state = loadState(this.database.sql)
       let mapIds: string[] = []
       if (body.scopeMode === 'specific') {
         if (!Array.isArray(body.mapIds) || body.mapIds.length < 1 || body.mapIds.length > 50)
           invalid('指定范围必须选择 1–50 个脑图')
         if (!body.mapIds.every((mapId) => safeMapId(mapId))) invalid('脑图标识不合法')
         mapIds = [...new Set(body.mapIds as string[])]
-        const state = loadState(this.database.sql)
         const existing = new Set(
           visibleMaps(state, { mode: 'all', mapIds: [] }).map((map) => map.id),
         )
@@ -648,6 +712,21 @@ export class AgentService {
       let writeLimits: AgentWriteLimits = { ...AGENT_WRITE_DEFAULT_LIMITS }
       if (body.writeLimits !== undefined)
         writeLimits = parseWriteLimitsInput(body.writeLimits, writeLimits)
+      const writeScopeMode =
+        body.writeScopeMode === undefined ? 'all' : parseWriteScopeMode(body.writeScopeMode)
+      const writeScopeBranches =
+        body.writeScopeBranches === undefined
+          ? []
+          : parseWriteScopeBranches(body.writeScopeBranches)
+      let writeScope: AgentWriteScope = { mode: 'all', branches: [] }
+      if (writeScopeMode === 'branch')
+        writeScope = buildWriteScope(
+          state,
+          body.scopeMode === 'all' ? 'all' : 'specific',
+          mapIds,
+          writeScopeBranches,
+        )
+      else if (writeScopeBranches.length) invalid('整图写入范围不能同时选择分支')
       const created = this.store.createConnection({
         subject,
         name,
@@ -660,15 +739,12 @@ export class AgentService {
         now,
       })
       const token = created.token
-      let connection = created.connection
-      if (
-        body.allowWrite === true ||
-        body.writePolicy !== undefined ||
-        body.writeLimits !== undefined
-      ) {
-        this.store.setWriteConfig(connection.id, { policy: writePolicy, limits: writeLimits })
-        connection = this.store.getConnection(connection.id) ?? connection
-      }
+      this.store.setWriteSettings(
+        created.connection.id,
+        { policy: writePolicy, limits: writeLimits },
+        writeScope,
+      )
+      const connection = this.store.getConnection(created.connection.id) ?? created.connection
       return {
         status: 201,
         body: {
@@ -720,6 +796,14 @@ export class AgentService {
           }
         return { status: 200, body: JSON.parse(previous.resultJson) as unknown }
       }
+      if (writeScopePaused(state, connection.writeScope))
+        return {
+          status: 403,
+          body: {
+            error: '授权分支的位置已变化，写入已暂停；请在 Mindme 的 Agent 连接设置中确认后恢复',
+            code: 'WRITE_SCOPE_PAUSED',
+          },
+        }
 
       // 自动模式的自定义单次限额允许超过常规的 500 节点；仍受单图节点总数约束。
       const configuredSingle = connection.writeLimits.singleNodes
@@ -729,6 +813,12 @@ export class AgentService {
             ? LIMITS.nodes
             : Math.max(PROPOSAL_LIMITS.newNodes, configuredSingle),
       })
+      const scopeFailure = writeScopeFailure(state, connection.writeScope, map.id, ops)
+      if (scopeFailure)
+        return {
+          status: 403,
+          body: { error: scopeFailure.message, code: scopeFailure.code },
+        }
       const kinds = [...new Set(ops.map((op) => op.type))] as AgentWriteOperation[]
       const affectedNodes = affectedNodeCount(ops)
       if (kinds.some((kind) => connection.writePolicy[kind] === 'off'))
@@ -858,6 +948,7 @@ export class AgentService {
       })
       if (!appliedBody)
         return { status: 409, body: { error: '自动写入未产生结果', code: 'PROPOSAL_CONFLICT' } }
+      this.refreshWriteScopeAfterApply(connection)
       return { status: 200, body: appliedBody }
     } catch (error) {
       if (error instanceof InvalidRequest)
@@ -964,6 +1055,18 @@ export class AgentService {
         }
       return { status: 400, body: { error: '创建脑图提案失败', code: 'INVALID_PROPOSAL' } }
     }
+  }
+  /** 本连接自己的合法移动可能改变分支根位置：成功后接受新位置，不能把它误判成待确认的移动。 */
+  private refreshWriteScopeAfterApply(connection: AgentConnection) {
+    if (connection.writeScope.mode !== 'branch') return
+    const state = loadState(this.database.sql)
+    const branches = connection.writeScope.branches.map((branch) => {
+      const map = state.space.maps[branch.mapId]
+      if (!map || map.deletedAt !== null) return branch
+      const ancestors = writeScopeAncestors(map, branch.nodeId)
+      return ancestors ? { ...branch, ancestors } : branch
+    })
+    this.store.refreshWriteScopeAnchors(connection.id, branches)
   }
   private publicProposal(
     proposal: AgentProposalRecord & {
@@ -1161,11 +1264,36 @@ export class AgentService {
               status: 403,
               body: { error: '该连接未获授权创建脑图提案', code: 'FORBIDDEN' },
             }
-        } else if (ops.some((op) => activeConnection.writePolicy[op.type] === 'off'))
-          return {
-            status: 403,
-            body: { error: '该连接当前不允许这类写入操作', code: 'FORBIDDEN' },
+        } else {
+          if (ops.some((op) => activeConnection.writePolicy[op.type] === 'off'))
+            return {
+              status: 403,
+              body: { error: '该连接当前不允许这类写入操作', code: 'FORBIDDEN' },
+            }
+          const scopeFailure = writeScopeFailure(
+            state,
+            activeConnection.writeScope,
+            existing.mapId,
+            ops,
+          )
+          if (scopeFailure) {
+            if (scopeFailure.code === 'WRITE_SCOPE_PAUSED')
+              return {
+                status: 403,
+                body: { error: scopeFailure.message, code: scopeFailure.code },
+              }
+            if (!this.store.claimProposal(id, now))
+              return {
+                status: 409,
+                body: { error: '提案已处理或已过期', code: 'PROPOSAL_UNAVAILABLE' },
+              }
+            this.store.finishProposal(id, 'conflict', null, now, scopeFailure.message)
+            return {
+              status: 409,
+              body: { error: scopeFailure.message, code: 'PROPOSAL_CONFLICT' },
+            }
           }
+        }
       }
       if (!this.store.claimProposal(id, now))
         return { status: 409, body: { error: '提案已处理或已过期', code: 'PROPOSAL_UNAVAILABLE' } }
@@ -1250,6 +1378,7 @@ export class AgentService {
         return { status: 409, body: { error: applied.reason, code: 'PROPOSAL_CONFLICT' } }
       }
       this.store.finishProposal(id, 'applied', applied.seq, now)
+      if (connection) this.refreshWriteScopeAfterApply(connection)
       return { status: 200, body: { ok: true, status: 'applied', revision: applied.seq } }
     } catch (error) {
       if (error instanceof InvalidRequest)
@@ -1259,8 +1388,9 @@ export class AgentService {
       return { status: 400, body: { error: '提案处理失败', code: 'INVALID_PROPOSAL' } }
     }
   }
-  publicConnection(connection: AgentConnection) {
+  publicConnection(connection: AgentConnection, state?: ServerState) {
     const day = agentWriteDay(this.now())
+    const currentState = state ?? loadState(this.database.sql)
     return {
       id: connection.id,
       name: connection.name,
@@ -1272,6 +1402,12 @@ export class AgentService {
       permissions: connection.permissions,
       writePolicy: connection.writePolicy,
       writeLimits: connection.writeLimits,
+      writeScopeMode: connection.writeScope.mode,
+      writeScopeBranches: connection.writeScope.branches.map((branch) => ({
+        mapId: branch.mapId,
+        nodeId: branch.nodeId,
+      })),
+      writeScopePaused: writeScopePaused(currentState, connection.writeScope),
       writeUsage: {
         day,
         usedNodes: this.store.dailyAutoWriteNodes(connection.id, day),
@@ -1289,12 +1425,13 @@ export class AgentService {
     }
   }
   listConnections(subject: string): AgentHttpResult {
+    const state = loadState(this.database.sql)
     return {
       status: 200,
       body: {
         connections: this.store
           .listConnections(subject)
-          .map((connection) => this.publicConnection(connection)),
+          .map((connection) => this.publicConnection(connection, state)),
       },
     }
   }
@@ -1302,6 +1439,72 @@ export class AgentService {
     const revoked = this.store.revokeConnection(connectionId, subject, this.now())
     if (!revoked) return { status: 404, body: { error: '连接不存在', code: 'NOT_FOUND' } }
     return { status: 200, body: { ok: true } }
+  }
+  /**
+   * 用户在 Mindme 确认授权分支的新位置：按稳定节点 ID 找回每个分支根，
+   * 重新记录祖先链并恢复该连接的五类写入。
+   */
+  confirmWriteScope(subject: string, connectionId: string): AgentHttpResult {
+    try {
+      const connection = this.store.getConnection(connectionId)
+      if (!connection || connection.subject !== subject)
+        return { status: 404, body: { error: '连接不存在', code: 'NOT_FOUND' } }
+      const now = this.now()
+      if (connection.revokedAt !== null)
+        return { status: 409, body: { error: '连接已撤销', code: 'CONNECTION_UNAVAILABLE' } }
+      if (connection.expiresAt !== null && connection.expiresAt <= now)
+        return { status: 409, body: { error: '连接已过期', code: 'CONNECTION_UNAVAILABLE' } }
+      if (connection.writeScope.mode !== 'branch')
+        return {
+          status: 400,
+          body: { error: '该连接没有指定分支写入范围', code: 'INVALID_REQUEST' },
+        }
+      const state = loadState(this.database.sql)
+      const branches: AgentWriteScopeBranch[] = []
+      for (const branch of connection.writeScope.branches) {
+        const map = state.space.maps[branch.mapId]
+        if (
+          !map ||
+          map.deletedAt !== null ||
+          (connection.scopeMode === 'specific' && !connection.mapIds.includes(branch.mapId))
+        )
+          return {
+            status: 409,
+            body: {
+              error: '授权分支已不存在或已移出授权范围，请编辑写入范围重新选择',
+              code: 'WRITE_SCOPE_UNAVAILABLE',
+            },
+          }
+        const ancestors = writeScopeAncestors(map, branch.nodeId)
+        if (!ancestors)
+          return {
+            status: 409,
+            body: {
+              error: '授权分支节点已不存在，请编辑写入范围重新选择',
+              code: 'WRITE_SCOPE_UNAVAILABLE',
+            },
+          }
+        branches.push({ mapId: branch.mapId, nodeId: branch.nodeId, ancestors })
+      }
+      this.store.refreshWriteScopeAnchors(connectionId, branches)
+      this.store.recordAccess({
+        subject,
+        connectionId,
+        action: 'write_scope_confirm',
+        target: '确认授权分支位置并恢复写入',
+        result: 'ok',
+        at: now,
+      })
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          connection: this.publicConnection(this.store.getConnection(connectionId)!, state),
+        },
+      }
+    } catch {
+      return { status: 400, body: { error: '确认写入范围失败', code: 'INVALID_REQUEST' } }
+    }
   }
   /**
    * 编辑已建连接的授权范围、读取确认方式、有效期、写操作策略和限额。
@@ -1321,6 +1524,8 @@ export class AgentService {
           'confirmMode',
           'expiresInDays',
           'allowCreateMap',
+          'writeScopeMode',
+          'writeScopeBranches',
         ],
         '请求',
       )
@@ -1331,7 +1536,9 @@ export class AgentService {
         body.mapIds === undefined &&
         body.confirmMode === undefined &&
         body.expiresInDays === undefined &&
-        body.allowCreateMap === undefined
+        body.allowCreateMap === undefined &&
+        body.writeScopeMode === undefined &&
+        body.writeScopeBranches === undefined
       )
         invalid('没有可更新的设置')
       const connection = this.store.getConnection(connectionId)
@@ -1342,6 +1549,7 @@ export class AgentService {
       const now = this.now()
       if (connection.expiresAt !== null && connection.expiresAt <= now)
         return { status: 409, body: { error: '连接已过期', code: 'CONNECTION_UNAVAILABLE' } }
+      const state = loadState(this.database.sql)
       let nextScopeMode = connection.scopeMode
       let nextMapIds = connection.mapIds
       if (body.scopeMode !== undefined) {
@@ -1361,7 +1569,6 @@ export class AgentService {
             invalid('指定范围必须选择 1–50 个脑图')
           if (!raw.every((mapId) => safeMapId(mapId))) invalid('脑图标识不合法')
           nextMapIds = [...new Set(raw as string[])]
-          const state = loadState(this.database.sql)
           const existing = new Set(
             visibleMaps(state, { mode: 'all', mapIds: [] }).map((map) => map.id),
           )
@@ -1383,6 +1590,34 @@ export class AgentService {
       if (body.allowCreateMap !== undefined) {
         if (typeof body.allowCreateMap !== 'boolean') invalid('allowCreateMap 不合法')
         nextAllowCreateMap = body.allowCreateMap
+      }
+      let nextWriteScope = connection.writeScope
+      if (body.writeScopeMode !== undefined || body.writeScopeBranches !== undefined) {
+        const nextWriteScopeMode =
+          body.writeScopeMode === undefined
+            ? connection.writeScope.mode
+            : parseWriteScopeMode(body.writeScopeMode)
+        const submittedBranches =
+          body.writeScopeBranches === undefined
+            ? undefined
+            : parseWriteScopeBranches(body.writeScopeBranches)
+        if (nextWriteScopeMode === 'all') {
+          if (submittedBranches !== undefined && submittedBranches.length)
+            invalid('整图写入范围不能同时选择分支')
+          nextWriteScope = { mode: 'all', branches: [] }
+        } else if (submittedBranches === undefined) {
+          if (connection.writeScope.mode !== 'branch') invalid('指定分支写入范围至少选择一个分支')
+          nextWriteScope = connection.writeScope
+        } else if (sameWriteScopeSelection(connection.writeScope, submittedBranches)) {
+          nextWriteScope = connection.writeScope
+        } else {
+          nextWriteScope = buildWriteScope(state, nextScopeMode, nextMapIds, submittedBranches)
+        }
+      }
+      if (nextWriteScope.mode === 'branch') {
+        for (const branch of nextWriteScope.branches)
+          if (nextScopeMode === 'specific' && !nextMapIds.includes(branch.mapId))
+            invalid('写入分支必须位于授权脑图范围内，请先调整写入范围或授权脑图')
       }
       let nextExpiresAt = connection.expiresAt
       if (body.expiresInDays !== undefined) {
@@ -1410,6 +1645,7 @@ export class AgentService {
           allowCreateMap: nextAllowCreateMap,
           expiresAt: nextExpiresAt,
           writeConfig: { policy, limits },
+          writeScope: nextWriteScope,
         },
         now,
       )
@@ -1420,6 +1656,7 @@ export class AgentService {
         if (result.confirmChanged) changed.push('读取确认方式')
         if (result.createMapChanged) changed.push('创建脑图授权')
         if (result.expiryChanged) changed.push('有效期')
+        if (result.writeScopeChanged) changed.push('写入范围')
         if (JSON.stringify(connection.writePolicy) !== JSON.stringify(policy))
           changed.push('写操作授权')
         if (
@@ -1435,8 +1672,24 @@ export class AgentService {
           result: 'ok',
           at: now,
         })
+        if (result.writeScopeChanged) {
+          for (const proposal of this.store.listProposals(subject, now)) {
+            if (proposal.connectionId !== connectionId || proposal.kind !== 'edit') continue
+            const scopeFailure = writeScopeFailure(
+              state,
+              result.connection.writeScope,
+              proposal.mapId,
+              proposal.ops,
+            )
+            if (!scopeFailure || scopeFailure.code === 'WRITE_SCOPE_PAUSED') continue
+            this.store.finishProposal(proposal.id, 'conflict', null, now, scopeFailure.message)
+          }
+        }
       }
-      return { status: 200, body: { connection: this.publicConnection(result.connection) } }
+      return {
+        status: 200,
+        body: { connection: this.publicConnection(result.connection, state) },
+      }
     } catch (error) {
       if (error instanceof InvalidRequest)
         return { status: 400, body: { error: error.message, code: 'INVALID_REQUEST' } }

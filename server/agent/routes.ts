@@ -77,6 +77,14 @@ export class AgentHttp {
       if (!idPattern.test(revoke[1])) return json({ error: '连接标识不合法' }, 400)
       return response(this.service.revokeConnection(session.sub, revoke[1]))
     }
+    const confirmWriteScope = pathname.match(
+      /^\/api\/agent\/connections\/([^/]+)\/write-scope\/confirm$/,
+    )
+    if (confirmWriteScope) {
+      if (request.method !== 'POST') return json({ error: '请求方法不支持' }, 405)
+      if (!idPattern.test(confirmWriteScope[1])) return json({ error: '连接标识不合法' }, 400)
+      return response(this.service.confirmWriteScope(session.sub, confirmWriteScope[1]))
+    }
     if (pathname === '/api/agent/approvals') {
       if (request.method !== 'GET') return json({ error: '请求方法不支持' }, 405)
       return response(this.service.approvals(session.sub))

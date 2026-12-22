@@ -1476,4 +1476,53 @@ describe('外部 Agent 只读 MVP', () => {
       ).status,
     ).toBe(413)
   })
+
+  it('分支写入范围按脑图隔离，不能借此写其他授权脑图', async () => {
+    const { maps, request, connect, read } = await fixture()
+    const created = await connect({
+      scopeMode: 'all',
+      mapIds: [],
+      writeScopeMode: 'branch',
+      writeScopeBranches: [{ mapId: maps.mapA, nodeId: 'child-a' }],
+      writePolicy: { text: 'confirm' },
+    })
+    expect(created.status).toBe(201)
+    const credential = created.body.credential as string
+    const write = (mapId: string, requestId: string, nodeId: string, text: string) =>
+      request('/api/agent/propose', {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${credential}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          apiVersion: 1,
+          requestId,
+          action: 'mindme_propose_changes',
+          params: {
+            mapId,
+            summary: '分支范围跨图隔离测试',
+            ops: [{ type: 'text', nodeId, text }],
+          },
+        }),
+      })
+    expect((await write(maps.mapA, 'req-wscope-cross-a', 'child-a', '范围内改写')).status).toBe(201)
+    const otherMap = await write(maps.mapB, 'req-wscope-cross-b', 'child-b', '范围外改写')
+    expect(otherMap.status).toBe(403)
+    expect(((await otherMap.json()) as any).code).toBe('WRITE_SCOPE_VIOLATION')
+    const readable = await read(credential, {
+      apiVersion: 1,
+      requestId: 'req-wscope-cross-read',
+      action: 'mindme_get_subtree',
+      params: { mapId: maps.mapB, nodeId: 'child-b', depth: 0 },
+    })
+    expect(readable.status).toBe(200)
+
+    const outOfScope = await connect({
+      mapIds: [maps.mapA],
+      writeScopeMode: 'branch',
+      writeScopeBranches: [{ mapId: maps.mapB, nodeId: 'child-b' }],
+    })
+    expect(outOfScope.status).toBe(400)
+  })
 })
