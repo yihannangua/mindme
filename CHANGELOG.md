@@ -1,5 +1,12 @@
 # 变更日志
 
+## 1.0.9 — 外部 Agent 远程 Streamable HTTP 与 MCP 客户端配置指南
+
+- 新增服务端 `POST /api/agent/mcp` 标准 MCP Streamable HTTP 入口：客户端可用 URL + `Authorization: Bearer mmr_…` 直接接入，不需要本机 Node/stdio 适配器；复用同一连接凭据、8 个 MCP 工具、授权范围、读取确认、五类写入权限、分支写入范围、限额与审计。无会话 JSON 响应、仅 POST（GET/DELETE 405）、不提供常驻 SSE、`cache-control: no-store`。
+- stdio 适配器与 Streamable HTTP 共用同一份 MCP 工具定义，旧 stdio 配置继续可用，并可与 HTTP 使用同一连接凭据并存。
+- 使用指南新增可打开、可复制全文的《Mindme MCP 客户端配置指南》；新增公开文档 `docs/MCP客户端配置指南.md`，说明两种接入方式、验证、排错及可发给安装 Agent 的提示词。支持可选的 `MINDME_PRIVATE_MCP_GUIDE_PATH`（仅登录后读取，文件不打包进源码）。
+- 同步更新 README、数据协议、自托管部署说明与帮助测试。
+
 ## 1.0.8 — 外部 Agent 分支级写入范围
 
 - 外部 Agent 连接新增写入范围：默认整图；可指定一个或多个分支根（按稳定节点 ID 与祖先链记录），只允许五类写操作落在所选分支根及其后代内。读取范围不变。

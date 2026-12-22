@@ -351,7 +351,7 @@ export const helpArticles: HelpArticle[] = [
     title: '外部 Agent 连接',
     summary: '给外部 Agent 创建独立授权，按操作设置自动写入与限额，管理读取审批和写入提案。',
     keywords:
-      'Agent 外部 连接 授权 MCP 提案 只读 写入 自动 五类 权限 限额 无限 删除 移动 图标 图标目录 marker 编辑设置 凭据 token 审批 撤销 访问摘要 创建新脑图 创建脑图 new_map 分支 写入范围 暂停 AGENT_READONLY 默认开启',
+      'Agent 外部 连接 授权 MCP 提案 只读 写入 自动 五类 权限 限额 无限 删除 移动 图标 图标目录 marker 编辑设置 凭据 token 审批 撤销 访问摘要 创建新脑图 创建脑图 new_map 分支 写入范围 暂停 Streamable HTTP 远程 接入 配置指南 AGENT_READONLY 默认开启',
     related: ['account', 'sync', 'troubleshooting'],
     sections: [
       {
@@ -419,6 +419,16 @@ export const helpArticles: HelpArticle[] = [
           '先在项目目录执行 npm run build:server，再设置环境变量运行 npm run agent:mcp：MINDME_AGENT_URL（默认 http://127.0.0.1:3180）和 MINDME_AGENT_TOKEN（创建连接时得到的 mmr_… 凭据）。',
           '适配器只做 MCP 协议转换，通过应用接口访问当前连接授权范围；不直接读取 SQLite，不复用浏览器会话或 Passkey。',
           '写入工具 mindme_propose_changes 的 ops 支持 add、add_tree、text、delete、move、marker；mindme_propose_new_map 用于提交创建新脑图提案（title、nodes、可选 summary，需要连接被单独授予创建脑图权限）；mindme_get_marker_catalog 为只读工具，任何已认证连接都可调用，返回目录版本、类别、可用值、中文标签与用法。',
+          '完整的客户端分步配置、验证、排错以及可直接发给安装 Agent 的提示词见本文末尾的「MCP 客户端配置指南」链接：点击可在使用指南内打开全文，并用“复制指南”复制 Markdown 原文。',
+        ],
+      },
+      {
+        title: '远程接入：Streamable HTTP',
+        paragraphs: [
+          '自托管服务端还在 /api/agent/mcp 提供标准 MCP Streamable HTTP 入口。支持该传输的客户端可直接填写服务端 URL（例如 https://你的域名/api/agent/mcp），请求头带 Authorization: Bearer mmr_…，不需要在每台客户端上安装 Node 或 stdio 适配器。',
+          '它复用同一个连接的 bearer 凭据、授权范围、读取确认、五类写入授权、分支写入范围、限额与审计；没有新的权限开关。需要 Mindme 确认的读取同样会等待界面确认（最长约 3 分钟）。',
+          '该入口只接受 POST JSON-RPC 请求，不提供 GET 的常驻 SSE 流（返回 405），也没有会话 ID。请通过 HTTPS 反向代理暴露，并限制在可信网络或可信客户端；默认不发送 CORS 响应头，浏览器跨域客户端如需接入，应由反向代理显式配置允许的同源来源。',
+          '同一连接凭据可以同时用于本地 stdio 适配器和远程 Streamable HTTP 入口，两种接入可并存。已有客户端配置可以继续使用，不需要全部替换；新设备或远程客户端可改用 URL 接入。',
         ],
       },
       {

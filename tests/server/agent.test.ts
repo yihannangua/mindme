@@ -202,6 +202,19 @@ describe('外部 Agent 只读 MVP', () => {
         })
       ).status,
     ).toBe(404)
+    expect(
+      (
+        await request('/api/agent/mcp', {
+          method: 'POST',
+          headers: {
+            authorization: 'Bearer mmr_x',
+            accept: 'application/json, text/event-stream',
+            'content-type': 'application/json',
+          },
+          body: '{}',
+        })
+      ).status,
+    ).toBe(404)
     expect(agentTables()).toEqual([])
     expect(app.database.readMeta('agentTokenPepper')).toBeUndefined()
   })

@@ -312,12 +312,25 @@ export function createMindmeServer(
     if (
       pathname === '/api/agent/read' ||
       pathname === '/api/agent/propose' ||
+      pathname === '/api/agent/mcp' ||
       pathname.startsWith('/api/agent/read-requests/')
     )
       return config.agentReadonly ? agentHttp.machine(request) : json({ error: '接口不存在' }, 404)
     if (!valid || !session) return json({ error: '请先登录' }, 401)
     if (request.method !== 'GET' && !validCsrf(request, session))
       return json({ error: '请求来源或 CSRF 校验失败' }, 403)
+    if (pathname === '/api/help/mcp-guide-private') {
+      if (request.method !== 'GET') return json({ error: '请求方法不支持' }, 405)
+      if (!config.privateMcpGuidePath) return json({ error: '本部署没有补充 MCP 配置指南' }, 404)
+      try {
+        const info = await stat(config.privateMcpGuidePath)
+        if (!info.isFile() || info.size === 0 || info.size > 512 * 1024)
+          return json({ error: '本部署没有补充 MCP 配置指南' }, 404)
+        return json({ text: await readFile(config.privateMcpGuidePath, 'utf8') })
+      } catch {
+        return json({ error: '本部署没有补充 MCP 配置指南' }, 404)
+      }
+    }
     if (config.agentReadonly && pathname.startsWith('/api/agent/'))
       return agentHttp.user(request, session)
     if (pathname === '/auth/logout' && request.method === 'POST') {

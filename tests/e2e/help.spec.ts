@@ -199,6 +199,10 @@ test('帮助文档覆盖连线、概括和外部 Agent 连接', async ({ page })
   await expect(help.getByRole('heading', { name: '修改连接设置与限额', exact: true })).toBeVisible()
   await expect(help.getByRole('heading', { name: '创建新脑图', exact: true })).toBeVisible()
   await expect(help.getByRole('heading', { name: '分支级写入范围', exact: true })).toBeVisible()
+  await expect(
+    help.getByRole('heading', { name: '远程接入：Streamable HTTP', exact: true }),
+  ).toBeVisible()
+  await expect(help.getByText(/\/api\/agent\/mcp/).first()).toBeVisible()
   await expect(help.getByText(/确认分支新位置并恢复写入/).first()).toBeVisible()
   await expect(help.getByText(/mindme_propose_new_map/).first()).toBeVisible()
   await expect(
@@ -214,6 +218,40 @@ test('帮助文档覆盖连线、概括和外部 Agent 连接', async ({ page })
   await help.getByRole('searchbox', { name: '搜索帮助文章' }).fill('MINDME_AGENT_TOKEN')
   await expect(nav.getByRole('button')).toHaveCount(1)
   await expect(nav.getByRole('button', { name: /^外部 Agent 连接/ })).toBeVisible()
+})
+
+test('使用指南可打开并复制 MCP 客户端配置指南', async ({ page, context, browserName }) => {
+  if (browserName === 'chromium') {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  }
+  await page.goto('/')
+  await page.getByRole('button', { name: '使用指南', exact: true }).click()
+  const help = page.getByRole('dialog')
+  await help
+    .getByRole('navigation', { name: '帮助栏目' })
+    .getByRole('button', { name: /^外部 Agent 连接/ })
+    .click()
+  await expect(
+    help.getByRole('button', { name: '查看 Mindme MCP 客户端配置指南', exact: true }),
+  ).toBeVisible()
+  await help.getByRole('button', { name: '查看 Mindme MCP 客户端配置指南', exact: true }).click()
+  await expect(help.getByRole('heading', { name: 'MCP 客户端配置指南', exact: true })).toBeVisible()
+  const content = help.getByLabel('MCP 客户端配置指南内容', { exact: true })
+  await expect(content).toHaveValue(/# Mindme MCP 客户端配置指南/)
+  await expect(content).toHaveValue(/Streamable HTTP/)
+  await expect(content).toHaveValue(/mindme_propose_new_map/)
+  await expect(content).not.toHaveValue(/公开版/)
+  await help.getByRole('button', { name: '复制指南', exact: true }).click()
+  await expect(help.getByText('已复制指南')).toBeVisible()
+  if (browserName === 'chromium') {
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+      await content.inputValue(),
+    )
+  }
+  await help.getByRole('button', { name: /返回使用指南/ }).click()
+  await expect(
+    help.getByRole('heading', { name: '远程接入：Streamable HTTP', exact: true }),
+  ).toBeVisible()
 })
 
 test('帮助文档说明大图上限、文件限制、历史裁剪与旧版本兼容', async ({ page }) => {
