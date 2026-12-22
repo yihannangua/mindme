@@ -202,6 +202,8 @@ test('帮助文档覆盖连线、概括和外部 Agent 连接', async ({ page })
   ).toBeVisible()
   await expect(help.getByText(/新连接默认五类全部不允许/)).toBeVisible()
   await expect(help.getByText(/只有成功应用才计数/)).toBeVisible()
+  await expect(help.getByText(/修改授权范围或读取确认方式会立即作废/)).toBeVisible()
+  await expect(help.getByText(/最近冲突的提案/)).toBeVisible()
   await expect(help.getByRole('complementary', { name: '凭据只显示一次' })).toContainText(
     '撤销该连接',
   )

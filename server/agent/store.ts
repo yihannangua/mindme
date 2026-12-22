@@ -159,6 +159,8 @@ export interface AgentAccessEntry {
   action: string
   target: string
   result: 'ok' | 'pending' | 'denied' | 'error'
+  /** 写入类操作受影响的节点数；读取、设置变更等不适用时为 null。 */
+  affectedNodes: number | null
   at: number
 }
 
@@ -230,6 +232,7 @@ CREATE TABLE IF NOT EXISTS agent_access (
   action TEXT NOT NULL,
   target TEXT NOT NULL,
   result TEXT NOT NULL,
+  affected_nodes INTEGER,
   at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS agent_access_at ON agent_access(at);
@@ -247,7 +250,8 @@ CREATE TABLE IF NOT EXISTS agent_proposals (
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL,
   decided_at INTEGER,
-  applied_revision INTEGER
+  applied_revision INTEGER,
+  conflict_reason TEXT
 );
 CREATE INDEX IF NOT EXISTS agent_proposals_conn ON agent_proposals(connection_id,status);
 CREATE TABLE IF NOT EXISTS agent_auto_writes (
@@ -316,6 +320,7 @@ interface ProposalRow extends RowBase {
   expires_at: number
   decided_at: number | null
   applied_revision: number | null
+  conflict_reason: string | null
 }
 
 export interface AgentProposalRecord {
@@ -331,6 +336,7 @@ export interface AgentProposalRecord {
   expiresAt: number
   decidedAt: number | null
   appliedRevision: number | null
+  conflictReason: string | null
 }
 
 interface AutoWriteRow extends RowBase {
@@ -401,11 +407,16 @@ export class AgentStore {
       for (const statement of schema.split(';\n'))
         if (statement.trim()) this.database.sql.exec(statement)
       // 旧库升级：只增加可空列，不改变已有连接。缺少 write_config 的行按旧 read/write 语义读取。
-      const columns = this.database.sql
-        .exec<{ name: string }>('PRAGMA table_info(agent_connections)')
-        .toArray()
-      if (!columns.some((column) => column.name === 'write_config'))
-        this.database.sql.exec('ALTER TABLE agent_connections ADD COLUMN write_config TEXT')
+      const ensureColumn = (table: string, name: string, type: string) => {
+        const columns = this.database.sql
+          .exec<{ name: string }>(`PRAGMA table_info(${table})`)
+          .toArray()
+        if (!columns.some((column) => column.name === name))
+          this.database.sql.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`)
+      }
+      ensureColumn('agent_connections', 'write_config', 'TEXT')
+      ensureColumn('agent_access', 'affected_nodes', 'INTEGER')
+      ensureColumn('agent_proposals', 'conflict_reason', 'TEXT')
     })
     this.pepper = options.pepper ?? this.loadPepper()
   }
@@ -843,15 +854,17 @@ export class AgentStore {
     action: string
     target: string
     result: AgentAccessEntry['result']
+    affectedNodes?: number | null
     at: number
   }) {
     this.database.sql.exec(
-      'INSERT INTO agent_access(subject,connection_id,action,target,result,at) VALUES(?,?,?,?,?,?)',
+      'INSERT INTO agent_access(subject,connection_id,action,target,result,affected_nodes,at) VALUES(?,?,?,?,?,?,?)',
       entry.subject,
       entry.connectionId,
       entry.action,
       entry.target,
       entry.result,
+      entry.affectedNodes ?? null,
       entry.at,
     )
   }
@@ -865,9 +878,10 @@ export class AgentStore {
             action: string
             target: string
             result: string
+            affected_nodes: number | null
             at: number
           }>(
-            'SELECT id,connection_id,action,target,result,at FROM agent_access WHERE subject=? AND connection_id=? ORDER BY at DESC, id DESC LIMIT ?',
+            'SELECT id,connection_id,action,target,result,affected_nodes,at FROM agent_access WHERE subject=? AND connection_id=? ORDER BY at DESC, id DESC LIMIT ?',
             subject,
             options.connectionId,
             limit,
@@ -880,9 +894,10 @@ export class AgentStore {
             action: string
             target: string
             result: string
+            affected_nodes: number | null
             at: number
           }>(
-            'SELECT id,connection_id,action,target,result,at FROM agent_access WHERE subject=? ORDER BY at DESC, id DESC LIMIT ?',
+            'SELECT id,connection_id,action,target,result,affected_nodes,at FROM agent_access WHERE subject=? ORDER BY at DESC, id DESC LIMIT ?',
             subject,
             limit,
           )
@@ -893,6 +908,7 @@ export class AgentStore {
       action: row.action,
       target: row.target,
       result: row.result as AgentAccessEntry['result'],
+      affectedNodes: row.affected_nodes ?? null,
       at: row.at,
     }))
   }
@@ -938,6 +954,112 @@ export class AgentStore {
       id,
     )
     return true
+  }
+  /**
+   * 更新已建连接的授权范围、读取确认方式、有效期与写配置（输入已由服务层校验）。
+   * 任意变化都会提升 auth_gen，使旧游标与在途读取失效；范围或确认方式变化还会
+   * 作废临时读取许可与待确认读取，并把越出新范围的待确认提案标为冲突。
+   * 凭据摘要不变，不需要重建连接。
+   */
+  updateConnectionSettings(
+    id: string,
+    next: {
+      scopeMode: AgentScopeMode
+      mapIds: string[]
+      confirmMode: AgentConfirmMode
+      expiresAt: number | null
+      writeConfig: AgentWriteConfig
+    },
+    now: number,
+  ): {
+    connection: AgentConnection
+    changed: boolean
+    scopeChanged: boolean
+    confirmChanged: boolean
+    expiryChanged: boolean
+    writeChanged: boolean
+  } | null {
+    return this.database.transaction(() => {
+      const before = this.getConnection(id)
+      if (!before) return null
+      const sameMaps =
+        before.mapIds.length === next.mapIds.length &&
+        before.mapIds.every((mapId) => next.mapIds.includes(mapId))
+      const scopeChanged =
+        before.scopeMode !== next.scopeMode || (next.scopeMode === 'specific' && !sameMaps)
+      const confirmChanged = before.confirmMode !== next.confirmMode
+      const expiryChanged = before.expiresAt !== next.expiresAt
+      const writeChanged =
+        JSON.stringify(before.writePolicy) !== JSON.stringify(next.writeConfig.policy) ||
+        before.writeLimits.singleNodes !== next.writeConfig.limits.singleNodes ||
+        before.writeLimits.dailyNodes !== next.writeConfig.limits.dailyNodes
+      const changed = scopeChanged || confirmChanged || expiryChanged || writeChanged
+      if (!changed)
+        return {
+          connection: before,
+          changed: false,
+          scopeChanged: false,
+          confirmChanged: false,
+          expiryChanged: false,
+          writeChanged: false,
+        }
+      const permissions: AgentPermission[] = before.permissions.includes('read') ? ['read'] : []
+      // 兼容回滚到只认识 write 的旧版本：仅在 text/add 仍被允许时保留旧 write 标记。
+      if (next.writeConfig.policy.text !== 'off' || next.writeConfig.policy.add !== 'off')
+        permissions.push('write')
+      this.database.sql.exec(
+        'UPDATE agent_connections SET scope_mode=?, confirm_mode=?, expires_at=?, write_config=?, permissions=?, auth_gen=auth_gen+1 WHERE id=?',
+        next.scopeMode,
+        next.confirmMode,
+        next.expiresAt,
+        JSON.stringify(next.writeConfig),
+        JSON.stringify(permissions),
+        id,
+      )
+      if (scopeChanged) {
+        this.database.sql.exec('DELETE FROM agent_scope_maps WHERE connection_id=?', id)
+        for (const mapId of next.mapIds)
+          this.database.sql.exec(
+            'INSERT INTO agent_scope_maps(connection_id,map_id) VALUES(?,?)',
+            id,
+            mapId,
+          )
+      }
+      if (scopeChanged || confirmChanged) {
+        this.database.sql.exec('DELETE FROM agent_permits WHERE connection_id=?', id)
+        this.database.sql.exec(
+          "UPDATE agent_requests SET status='expired', decided_at=? WHERE connection_id=? AND status='pending'",
+          now,
+          id,
+        )
+      }
+      if (scopeChanged && next.scopeMode === 'specific') {
+        const allowed = new Set(next.mapIds)
+        const pending = this.database.sql
+          .exec<{ id: string; map_id: string }>(
+            "SELECT id,map_id FROM agent_proposals WHERE connection_id=? AND status='pending'",
+            id,
+          )
+          .toArray()
+        for (const proposal of pending) {
+          if (allowed.has(proposal.map_id)) continue
+          this.database.sql.exec(
+            "UPDATE agent_proposals SET status='conflict', decided_at=?, conflict_reason=? WHERE id=? AND status='pending'",
+            now,
+            '授权范围已变更，目标脑图不在新的授权范围内',
+            proposal.id,
+          )
+        }
+      }
+      return {
+        connection: this.getConnection(id)!,
+        changed: true,
+        scopeChanged,
+        confirmChanged,
+        expiryChanged,
+        writeChanged,
+      }
+    })
   }
   autoWriteByRequest(connectionId: string, requestId: string) {
     const row = this.database.sql
@@ -1030,6 +1152,7 @@ export class AgentStore {
       expiresAt: row.expires_at,
       decidedAt: row.decided_at,
       appliedRevision: row.applied_revision,
+      conflictReason: row.conflict_reason ?? null,
     }
   }
   proposal(id: string) {
@@ -1078,6 +1201,24 @@ export class AgentStore {
       now,
     )
   }
+  /** 最近 7 天内因冲突作废的提案；用于让用户看到没有自动应用的变更。 */
+  listRecentConflicts(subject: string, now: number) {
+    return this.database.sql
+      .exec<ProposalRow & { conn_name: string; client_type: string }>(
+        `SELECT p.*, c.name AS conn_name, c.client_type AS client_type
+         FROM agent_proposals p JOIN agent_connections c ON c.id=p.connection_id
+         WHERE c.subject=? AND p.status='conflict' AND p.decided_at IS NOT NULL AND p.decided_at>=?
+         ORDER BY p.decided_at DESC, p.id DESC LIMIT 20`,
+        subject,
+        now - 7 * 24 * 3600 * 1000,
+      )
+      .toArray()
+      .map((row) => ({
+        ...this.proposalFrom(row),
+        connectionName: row.conn_name,
+        clientType: row.client_type,
+      }))
+  }
   /** 条件更新保证并发审批只有一次能进入 applying。 */
   claimProposal(id: string, now: number) {
     const row = this.database.sql
@@ -1100,12 +1241,14 @@ export class AgentStore {
     status: 'applied' | 'denied' | 'conflict',
     revision: number | null,
     now: number,
+    conflictReason: string | null = null,
   ) {
     this.database.sql.exec(
-      'UPDATE agent_proposals SET status=?, applied_revision=?, decided_at=? WHERE id=?',
+      'UPDATE agent_proposals SET status=?, applied_revision=?, decided_at=?, conflict_reason=? WHERE id=?',
       status,
       revision,
       now,
+      conflictReason,
       id,
     )
   }

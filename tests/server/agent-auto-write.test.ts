@@ -652,4 +652,84 @@ describe('外部 Agent 按操作写入策略', () => {
       database.close()
     }
   })
+
+  it('旧数据库缺少 affected_nodes 或 conflict_reason 列时自动补列', () => {
+    const database = new ServerDatabase(':memory:')
+    try {
+      database.db.exec(`
+        CREATE TABLE agent_access (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          subject TEXT NOT NULL,
+          connection_id TEXT NOT NULL,
+          action TEXT NOT NULL,
+          target TEXT NOT NULL,
+          result TEXT NOT NULL,
+          at INTEGER NOT NULL
+        );
+        CREATE TABLE agent_proposals (
+          id TEXT PRIMARY KEY,
+          connection_id TEXT NOT NULL,
+          request_id TEXT NOT NULL,
+          map_id TEXT NOT NULL,
+          map_title TEXT NOT NULL,
+          summary TEXT NOT NULL,
+          ops TEXT NOT NULL,
+          status TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          expires_at INTEGER NOT NULL,
+          decided_at INTEGER,
+          applied_revision INTEGER
+        );
+      `)
+      new AgentStore(database, { pepper: 'migration-test-pepper' })
+      const columns = (table: string) =>
+        database.sql
+          .exec<{ name: string }>(`PRAGMA table_info(${table})`)
+          .toArray()
+          .map((column) => column.name)
+      expect(columns('agent_access')).toContain('affected_nodes')
+      expect(columns('agent_proposals')).toContain('conflict_reason')
+    } finally {
+      database.close()
+    }
+  })
+
+  it('访问摘要记录写入的受影响节点数，修改连接设置也会留痕', async () => {
+    const { request, post, connect, propose, maps } = await fixture()
+    const auto = await connect({ writePolicy: policy({ add: 'auto' }) })
+    const autoCreated = await propose(auto.body.credential, 'req-audit-auto-01', [
+      { type: 'add', parentId: maps.rootId, text: '审计一' },
+      { type: 'add', parentId: maps.rootId, text: '审计二' },
+    ])
+    expect(autoCreated.status).toBe(200)
+    const confirm = await connect({ writePolicy: policy({ add: 'confirm' }) })
+    const pending = await propose(confirm.body.credential, 'req-audit-confirm-01', [
+      { type: 'add', parentId: maps.rootId, text: '待确认审计' },
+    ])
+    expect(pending.status).toBe(201)
+    const changed = await post(
+      `/api/agent/connections/${auto.body.connection.id}/settings`,
+      { confirmMode: 'confirm' },
+      auto.auth,
+    )
+    expect(changed.status).toBe(200)
+    const log = (await (
+      await request('/api/agent/access-log', { headers: { cookie: auto.auth.cookie } })
+    ).json()) as any
+    const autoEntry = log.entries.find((entry: any) => entry.action === 'mindme_auto_write')
+    expect(autoEntry.affectedNodes).toBe(2)
+    const pendingEntry = log.entries.find(
+      (entry: any) =>
+        entry.connectionId === confirm.body.connection.id &&
+        entry.action === 'mindme_propose_changes',
+    )
+    expect(pendingEntry.affectedNodes).toBe(1)
+    const settingEntry = log.entries.find((entry: any) => entry.action === 'connection_settings')
+    expect(settingEntry).toMatchObject({
+      connectionId: auto.body.connection.id,
+      target: '读取确认方式',
+      affectedNodes: null,
+      result: 'ok',
+    })
+  })
 })

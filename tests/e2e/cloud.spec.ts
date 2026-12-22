@@ -731,3 +731,141 @@ test('外部 Agent 的写操作授权可在授权后编辑，并按 auto 策略�
     await context.close()
   }
 })
+
+test('外部 Agent 连接可改范围等设置，越界提案显示为冲突', async ({ browser }) => {
+  const context = await browser.newContext()
+  try {
+    const session = await login(context)
+    const headers = { origin: base, 'X-CSRF-Token': session.csrf }
+    const sync = (since: number, operations: unknown[]) =>
+      context.request.post(`${base}/api/sync`, {
+        headers,
+        data: { schemaVersion: 1, since, operations },
+      })
+    const initial = await (await sync(0, [])).json()
+    const { createMap } = await import('../../src/domain/model')
+    const { diffSpace } = await import('../../src/domain/operations')
+    const now = Date.now()
+    const titleA = `范围设置A-${now}`
+    const titleB = `范围设置B-${now}`
+    let space = createMap(initial.space, titleA, { now, id: () => crypto.randomUUID() })
+    space = createMap(space, titleB, { now: now + 1, id: () => crypto.randomUUID() })
+    const mapA = Object.values(space.maps).find((map) => map.title === titleA)!
+    const mapB = Object.values(space.maps).find((map) => map.title === titleB)!
+    expect(
+      (
+        await sync(initial.seq, [
+          {
+            schemaVersion: 1,
+            opId: crypto.randomUUID(),
+            stamp: { deviceId: crypto.randomUUID(), deviceSeq: 1, at: now, uncertainty: 0 },
+            baseRevision: initial.seq,
+            state: 'pending',
+            attempts: 0,
+            changes: diffSpace(initial.space, space),
+          },
+        ])
+      ).status(),
+    ).toBe(200)
+
+    const connectionName = `范围编辑-${now}`
+    const created = await context.request.post(`${base}/api/agent/connections`, {
+      headers,
+      data: {
+        name: connectionName,
+        clientType: 'other',
+        scopeMode: 'all',
+        mapIds: [],
+        confirmMode: 'direct',
+        expiresInDays: null,
+        acknowledgeExternal: true,
+        allowWrite: true,
+      },
+    })
+    expect(created.status()).toBe(201)
+    const { credential, connection } = (await created.json()) as {
+      credential: string
+      connection: { id: string }
+    }
+    const summary = `范围变更冲突-${now}`
+    const proposed = await context.request.post(`${base}/api/agent/propose`, {
+      headers: { authorization: `Bearer ${credential}` },
+      data: {
+        apiVersion: 1,
+        requestId: `req-e2e-scope-${now}`,
+        action: 'mindme_propose_changes',
+        params: {
+          mapId: mapB.id,
+          summary,
+          ops: [{ type: 'add', parentId: mapB.rootId, text: '不应写入的越界节点' }],
+        },
+      },
+    })
+    expect(proposed.status()).toBe(201)
+
+    const page = await context.newPage()
+    await page.goto(base)
+    await page.getByRole('button', { name: 'Agent 连接', exact: true }).click()
+    const card = page.locator('.agent-connection').filter({ hasText: connectionName })
+    await expect(card).toBeVisible({ timeout: 20000 })
+    await expect(card).toContainText('创建于')
+    await card.getByRole('button', { name: '编辑设置', exact: true }).click()
+    await expect(card.getByText(/保存为全部脑图后，该连接会自动包含你以后新建的脑图/)).toBeVisible()
+    await card.getByLabel('编辑连接：授权范围').selectOption('specific')
+    await card.getByRole('checkbox', { name: titleA, exact: true }).check()
+    await card.getByLabel('编辑连接：读取确认方式').selectOption('confirm')
+    await card.getByLabel('编辑连接：有效期').selectOption('7')
+    await card.getByRole('button', { name: '保存设置', exact: true }).click()
+    await expect(card.getByRole('button', { name: '编辑设置', exact: true })).toBeVisible({
+      timeout: 20000,
+    })
+
+    const connections = (await (
+      await context.request.get(`${base}/api/agent/connections`)
+    ).json()) as {
+      connections: {
+        name: string
+        scopeMode: string
+        mapIds: string[]
+        confirmMode: string
+        expiresAt: number | null
+      }[]
+    }
+    const updated = connections.connections.find((item) => item.name === connectionName)
+    expect(updated?.scopeMode).toBe('specific')
+    expect(updated?.mapIds).toEqual([mapA.id])
+    expect(updated?.confirmMode).toBe('confirm')
+    expect(updated?.expiresAt).not.toBeNull()
+
+    await expect(page.getByRole('heading', { name: /最近冲突的提案/ })).toBeVisible({
+      timeout: 20000,
+    })
+    await expect(page.getByText(summary, { exact: false })).toBeVisible()
+    await expect(
+      page
+        .locator('.agent-log')
+        .getByText(/（1 节点）/)
+        .first(),
+    ).toBeVisible()
+
+    await card.getByRole('button', { name: '清除此连接的访问摘要', exact: true }).click()
+    await expect(card.getByText(/将清除连接/)).toBeVisible()
+    await card.getByRole('button', { name: '取消', exact: true }).click()
+    await expect(
+      card.getByRole('button', { name: '清除此连接的访问摘要', exact: true }),
+    ).toBeVisible()
+    await card.getByRole('button', { name: '清除此连接的访问摘要', exact: true }).click()
+    await card.getByRole('button', { name: '确认清除', exact: true }).click()
+    await expect(
+      card.getByRole('button', { name: '清除此连接的访问摘要', exact: true }),
+    ).toBeDisabled({ timeout: 20000 })
+    const logAfterClear = (await (
+      await context.request.get(`${base}/api/agent/access-log`)
+    ).json()) as { entries: { connectionId: string }[] }
+    expect(
+      logAfterClear.entries.filter((entry) => entry.connectionId === connection.id),
+    ).toHaveLength(0)
+  } finally {
+    await context.close()
+  }
+})

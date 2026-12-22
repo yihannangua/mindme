@@ -112,6 +112,7 @@ interface AccessEntry {
   action: string
   target: string
   result: 'ok' | 'pending' | 'denied' | 'error'
+  affectedNodes: number | null
   at: number
 }
 
@@ -143,6 +144,18 @@ interface ProposalView {
   connectionName?: string
   clientType?: string
   items: ProposalItem[]
+}
+
+interface ConflictView {
+  id: string
+  mapId: string
+  mapTitle: string
+  summary: string
+  status: string
+  conflictReason: string | null
+  decidedAt: number | null
+  connectionName?: string
+  clientType?: string
 }
 
 interface ProposalDraftItem {
@@ -238,6 +251,7 @@ const actionLabels: Record<string, string> = {
   mindme_get_map_batch: '分批读取整图',
   mindme_get_marker_catalog: '读取图标目录',
   mindme_auto_write: '自动写入',
+  connection_settings: '修改连接设置',
 }
 
 const resultLabels: Record<AccessEntry['result'], string> = {
@@ -256,6 +270,8 @@ const clientLabels: Record<string, string> = {
 
 const date = (at: number) =>
   new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' }).format(at)
+const sameMapIds = (left: string[], right: string[]) =>
+  left.length === right.length && left.every((id) => right.includes(id))
 
 async function request<T>(path: string, init: RequestInit = {}) {
   const response = await fetch(path, { credentials: 'same-origin', ...init })
@@ -282,10 +298,12 @@ export function AgentConnections({
   const [approvals, setApprovals] = useState<ApprovalView[]>([])
   const [entries, setEntries] = useState<AccessEntry[]>([])
   const [proposals, setProposals] = useState<ProposalView[]>([])
+  const [conflicts, setConflicts] = useState<ConflictView[]>([])
   const [drafts, setDrafts] = useState<Record<string, ProposalDraftItem[]>>({})
   const [error, setError] = useState('')
   const [credential, setCredential] = useState('')
   const [pendingRevoke, setPendingRevoke] = useState('')
+  const [pendingClear, setPendingClear] = useState('')
   const [name, setName] = useState('')
   const [clientType, setClientType] = useState('pi')
   const [scopeMode, setScopeMode] = useState<'specific' | 'all'>('specific')
@@ -300,18 +318,23 @@ export function AgentConnections({
   const [editPolicy, setEditPolicy] = useState<WritePolicy>(emptyWritePolicy)
   const [editSingleLimit, setEditSingleLimit] = useState('500')
   const [editDailyLimit, setEditDailyLimit] = useState('1000')
+  const [editScopeMode, setEditScopeMode] = useState<'specific' | 'all'>('specific')
+  const [editMapIds, setEditMapIds] = useState<string[]>([])
+  const [editConfirmMode, setEditConfirmMode] = useState<'direct' | 'confirm'>('direct')
+  const [editExpiry, setEditExpiry] = useState<'keep' | 'never' | '1' | '7' | '30' | '90'>('keep')
 
   const load = useCallback(async () => {
     const [connectionData, approvalData, logData, proposalData] = await Promise.all([
       request<{ connections: ConnectionView[] }>('/api/agent/connections'),
       request<{ approvals: ApprovalView[] }>('/api/agent/approvals'),
       request<{ entries: AccessEntry[] }>('/api/agent/access-log'),
-      request<{ proposals: ProposalView[] }>('/api/agent/proposals'),
+      request<{ proposals: ProposalView[]; conflicts?: ConflictView[] }>('/api/agent/proposals'),
     ])
     setConnections(connectionData.connections)
     setApprovals(approvalData.approvals)
     setEntries(logData.entries)
     setProposals(proposalData.proposals)
+    setConflicts(proposalData.conflicts ?? [])
     setDrafts((current) => {
       const next = { ...current }
       for (const proposal of proposalData.proposals)
@@ -490,25 +513,49 @@ export function AgentConnections({
     setEditPolicy({ ...connection.writePolicy })
     setEditSingleLimit(limitText(connection.writeLimits.singleNodes))
     setEditDailyLimit(limitText(connection.writeLimits.dailyNodes))
+    setEditScopeMode(connection.scopeMode)
+    setEditMapIds([...connection.mapIds])
+    setEditConfirmMode(connection.confirmMode)
+    setEditExpiry('keep')
     setError('')
   }
 
   const saveConnectionSettings = (connection: ConnectionView) =>
     run(async () => {
-      await post(`/api/agent/connections/${connection.id}/settings`, {
+      const payload: Record<string, unknown> = {
         writePolicy: editPolicy,
         writeLimits: {
           singleNodes: parseLimitField(editSingleLimit),
           dailyNodes: parseLimitField(editDailyLimit),
         },
+      }
+      if (
+        editScopeMode !== connection.scopeMode ||
+        (editScopeMode === 'specific' && !sameMapIds(editMapIds, connection.mapIds))
+      ) {
+        payload.scopeMode = editScopeMode
+        payload.mapIds = editScopeMode === 'specific' ? editMapIds : []
+      }
+      if (editConfirmMode !== connection.confirmMode) payload.confirmMode = editConfirmMode
+      if (editExpiry !== 'keep')
+        payload.expiresInDays = editExpiry === 'never' ? null : Number(editExpiry)
+      await post(`/api/agent/connections/${connection.id}/settings`, {
+        ...payload,
       })
       setEditingId('')
-    }, '已更新连接设置，立即生效')
+      setPendingClear('')
+    }, '已更新连接设置，立即生效；原凭据继续有效')
 
-  const clearLog = () =>
-    run(async () => {
-      await post('/api/agent/access-log/clear', {})
-    }, '已清除访问摘要，连接授权不受影响')
+  const clearLog = (connectionId?: string) =>
+    run(
+      async () => {
+        await post('/api/agent/access-log/clear', connectionId ? { connectionId } : {})
+        setPendingClear('')
+      },
+      connectionId
+        ? '已清除该连接的访问摘要，连接授权不受影响'
+        : '已清除全部访问摘要，连接授权不受影响',
+    )
 
   const mapTitle = (mapId: string) => maps.find((map) => map.id === mapId)?.title ?? mapId
 
@@ -847,6 +894,26 @@ export function AgentConnections({
           )
         })}
       </section>
+      {conflicts.length > 0 && (
+        <section className="agent-card" role="status">
+          <h3>最近冲突的提案（{conflicts.length}）</h3>
+          <p className="muted">
+            以下提案没有应用：目标内容可能已被修改，或连接授权范围已经变更。请让 Agent
+            重新读取最新内容后再提交；这些记录保留 7 天。
+          </p>
+          {conflicts.map((conflict) => (
+            <div className="agent-conflict" key={conflict.id}>
+              <p>
+                <b>{conflict.connectionName ?? '外部 Agent'}</b> · {conflict.mapTitle}
+              </p>
+              <p className="muted">
+                {conflict.summary} · {conflict.conflictReason ?? '目标或上下文已发生变化'}
+                {conflict.decidedAt ? ` · ${date(conflict.decidedAt)}` : ''}
+              </p>
+            </div>
+          ))}
+        </section>
+      )}
       <section className="agent-card">
         <h3>已创建的连接（{connections.length}）</h3>
         {connections.length === 0 && <p className="muted">还没有创建连接。</p>}
@@ -864,6 +931,8 @@ export function AgentConnections({
               {connection.confirmMode === 'confirm' ? '每次读取前确认' : '授权范围内直接读取'}
               {' · '}
               {connection.expiresAt ? `有效期至 ${date(connection.expiresAt)}` : '长期有效'}
+              {' · '}
+              创建于 {date(connection.createdAt)}
               {' · '}
               {connection.lastUsedAt ? `最近访问 ${date(connection.lastUsedAt)}` : '尚未访问'}
               {' · '}
@@ -885,6 +954,105 @@ export function AgentConnections({
             {connection.status === 'active' &&
               (editingId === connection.id ? (
                 <div className="agent-connection-settings">
+                  <label className="field-label" htmlFor={`agent-edit-scope-${connection.id}`}>
+                    编辑授权范围
+                  </label>
+                  <select
+                    id={`agent-edit-scope-${connection.id}`}
+                    aria-label="编辑连接：授权范围"
+                    value={editScopeMode}
+                    onChange={(event) =>
+                      setEditScopeMode(event.target.value === 'all' ? 'all' : 'specific')
+                    }
+                  >
+                    <option value="specific">指定脑图</option>
+                    <option value="all">全部脑图（包含以后新建的脑图）</option>
+                  </select>
+                  {editScopeMode === 'specific' ? (
+                    <div
+                      className="agent-map-list"
+                      role="group"
+                      aria-label="编辑连接：选择授权脑图"
+                    >
+                      {maps.map((map) => (
+                        <label key={map.id} className="agent-map-item">
+                          <input
+                            type="checkbox"
+                            checked={editMapIds.includes(map.id)}
+                            onChange={(event) =>
+                              setEditMapIds((current) =>
+                                event.target.checked
+                                  ? [...current, map.id]
+                                  : current.filter((id) => id !== map.id),
+                              )
+                            }
+                          />
+                          {map.title}
+                        </label>
+                      ))}
+                      {editMapIds
+                        .filter((id) => !maps.some((map) => map.id === id))
+                        .map((id) => (
+                          <label key={id} className="agent-map-item">
+                            <input
+                              type="checkbox"
+                              checked
+                              onChange={() =>
+                                setEditMapIds((current) =>
+                                  current.filter((candidate) => candidate !== id),
+                                )
+                              }
+                            />
+                            {mapTitle(id)}（已不在可选列表）
+                          </label>
+                        ))}
+                    </div>
+                  ) : (
+                    <p className="muted small">
+                      保存为全部脑图后，该连接会自动包含你以后新建的脑图。
+                    </p>
+                  )}
+                  <label className="field-label" htmlFor={`agent-edit-confirm-${connection.id}`}>
+                    读取确认方式
+                  </label>
+                  <select
+                    id={`agent-edit-confirm-${connection.id}`}
+                    aria-label="编辑连接：读取确认方式"
+                    value={editConfirmMode}
+                    onChange={(event) =>
+                      setEditConfirmMode(event.target.value === 'direct' ? 'direct' : 'confirm')
+                    }
+                  >
+                    <option value="direct">授权范围内直接读取</option>
+                    <option value="confirm">每次读取前在 Mindme 确认</option>
+                  </select>
+                  <label className="field-label" htmlFor={`agent-edit-expiry-${connection.id}`}>
+                    有效期
+                  </label>
+                  <select
+                    id={`agent-edit-expiry-${connection.id}`}
+                    aria-label="编辑连接：有效期"
+                    value={editExpiry}
+                    onChange={(event) =>
+                      setEditExpiry(
+                        event.target.value as 'keep' | 'never' | '1' | '7' | '30' | '90',
+                      )
+                    }
+                  >
+                    <option value="keep">
+                      {connection.expiresAt
+                        ? `保持当前（至 ${date(connection.expiresAt)}）`
+                        : '保持当前（长期有效）'}
+                    </option>
+                    <option value="never">改为长期有效</option>
+                    <option value="1">改为 1 天内有效</option>
+                    <option value="7">改为 7 天内有效</option>
+                    <option value="30">改为 30 天内有效</option>
+                    <option value="90">改为 90 天内有效</option>
+                  </select>
+                  <p className="muted small">
+                    修改授权范围或读取确认方式会立即生效，并作废该连接待确认的读取和临时读取许可；超出新范围的待确认提案会转为冲突。原凭据继续有效。
+                  </p>
                   <p className="field-label">编辑写操作授权</p>
                   <WritePolicyEditor
                     value={editPolicy}
@@ -940,12 +1108,38 @@ export function AgentConnections({
                   </button>
                   <button onClick={() => setPendingRevoke('')}>取消</button>
                 </div>
+              ) : pendingClear === connection.id ? (
+                <div>
+                  <p className="agent-warning">
+                    将清除连接「{connection.name}」的全部访问摘要（当前显示{' '}
+                    {entries.filter((entry) => entry.connectionId === connection.id).length} 条）。
+                    只清除记录，不撤销连接，也不影响授权。
+                  </p>
+                  <div className="button-row">
+                    <button
+                      className="danger"
+                      disabled={!csrf}
+                      onClick={() => void clearLog(connection.id)}
+                    >
+                      确认清除
+                    </button>
+                    <button onClick={() => setPendingClear('')}>取消</button>
+                  </div>
+                </div>
               ) : (
                 <div className="button-row">
                   <button disabled={!csrf} onClick={() => startEditConnection(connection)}>
                     编辑设置
                   </button>
                   <button onClick={() => setPendingRevoke(connection.id)}>撤销连接</button>
+                  <button
+                    disabled={
+                      !csrf || !entries.some((entry) => entry.connectionId === connection.id)
+                    }
+                    onClick={() => setPendingClear(connection.id)}
+                  >
+                    清除此连接的访问摘要
+                  </button>
                 </div>
               ))}
           </div>
@@ -954,29 +1148,48 @@ export function AgentConnections({
 
       <section className="agent-card">
         <h3>访问摘要（最近 {entries.length} 条，保留 30 天）</h3>
-        <p className="muted">只记录时间、连接、操作类型、目标标识和结果，不保存正文或搜索词。</p>
+        <p className="muted">
+          只记录时间、连接、操作类型、目标标识、受影响节点数（写入类）和结果，不保存正文或搜索词。清除前会展示范围并确认，清除不影响连接授权。
+        </p>
         {entries.length === 0 && <p className="muted">暂无访问记录。</p>}
         {entries.length > 0 && (
           <ul className="agent-log">
             {entries.map((entry) => (
               <li key={entry.id}>
                 <span>{date(entry.at)}</span>
-                <span>{actionLabels[entry.action] ?? entry.action}</span>
+                <span>
+                  {actionLabels[entry.action] ?? entry.action}
+                  {entry.affectedNodes === null ? '' : `（${entry.affectedNodes} 节点）`}
+                </span>
                 <span>{entry.target || '—'}</span>
                 <span className={`agent-result ${entry.result}`}>{resultLabels[entry.result]}</span>
               </li>
             ))}
           </ul>
         )}
-        <div className="dialog-actions">
-          <button
-            className="danger"
-            disabled={!csrf || entries.length === 0}
-            onClick={() => void clearLog()}
-          >
-            清除全部访问摘要
-          </button>
-        </div>
+        {pendingClear === 'all' ? (
+          <div className="agent-warning">
+            将清除全部访问摘要（当前显示 {entries.length} 条，涉及{' '}
+            {new Set(entries.map((entry) => entry.connectionId)).size}{' '}
+            个连接）。只清除记录，不撤销连接，也不影响授权。
+            <div className="button-row">
+              <button className="danger" disabled={!csrf} onClick={() => void clearLog()}>
+                确认清除全部
+              </button>
+              <button onClick={() => setPendingClear('')}>取消</button>
+            </div>
+          </div>
+        ) : (
+          <div className="dialog-actions">
+            <button
+              className="danger"
+              disabled={!csrf || entries.length === 0}
+              onClick={() => setPendingClear('all')}
+            >
+              清除全部访问摘要
+            </button>
+          </div>
+        )}
       </section>
     </Dialog>
   )
