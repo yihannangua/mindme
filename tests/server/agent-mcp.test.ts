@@ -509,4 +509,25 @@ describe('MCP Streamable HTTP 入口', () => {
       maps.mapA,
     ])
   }, 20000)
+
+  it('仅登录且配置路径时提供本部署补充指南', async () => {
+    const { config, request, login, post } = await fixture()
+    expect((await request('/api/help/mcp-guide-private')).status).toBe(401)
+    const auth = await login()
+    expect(
+      (await request('/api/help/mcp-guide-private', { headers: { cookie: auth.cookie } })).status,
+    ).toBe(404)
+    const dir = await mkdtemp(join(tmpdir(), 'mindme-private-guide-'))
+    cleanup.push(() => rm(dir, { recursive: true, force: true }))
+    const file = join(dir, 'guide.md')
+    await writeFile(file, '# 本部署补充指南\n\n只给本部署。')
+    config.privateMcpGuidePath = file
+    const fetched = await request('/api/help/mcp-guide-private', {
+      headers: { cookie: auth.cookie },
+    })
+    expect(fetched.status).toBe(200)
+    expect(fetched.headers.get('cache-control')).toBe('no-store')
+    expect(((await fetched.json()) as { text: string }).text).toContain('# 本部署补充指南')
+    expect((await post('/api/help/mcp-guide-private', {}, auth)).status).toBe(405)
+  })
 })

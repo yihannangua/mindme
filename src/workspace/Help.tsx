@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { Search, X } from 'lucide-react'
+import { Check, Copy, Search, X } from 'lucide-react'
 import { Dialog } from '../components/Dialog'
 import { helpArticles, type HelpIllustration } from './help-content'
 import { shortcutGroups, shortcutKey, shortcutPlatform, type ShortcutPlatform } from './Shortcuts'
+import mcpClientGuide from '../../docs/MCP客户端配置指南.md?raw'
 
 const matches = (text: string, query: string) =>
   query
@@ -150,8 +151,12 @@ export function Help({
 }) {
   const [activeId, setActiveId] = useState(openShortcuts ? 'shortcuts' : 'start')
   const [query, setQuery] = useState('')
+  const [guide, setGuide] = useState<'public' | 'private' | null>(null)
+  const [privateGuide, setPrivateGuide] = useState<string | null>(null)
+  const [guideCopyState, setGuideCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
   const articleRef = useRef<HTMLElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
+  const guideRef = useRef<HTMLTextAreaElement>(null)
   const filtered = helpArticles.filter((article) => {
     const body = article.sections
       .map((section) =>
@@ -187,9 +192,100 @@ export function Help({
     const frame = requestAnimationFrame(() => searchRef.current?.focus())
     return () => cancelAnimationFrame(frame)
   }, [])
+  useEffect(() => {
+    if (active?.id !== 'agent' || privateGuide !== null) return
+    const controller = new AbortController()
+    void fetch('/api/help/mcp-guide-private', {
+      credentials: 'same-origin',
+      signal: controller.signal,
+    })
+      .then(async (response) => {
+        if (!response.ok) return
+        const body = (await response.json()) as { text?: unknown }
+        if (typeof body.text === 'string' && body.text.trim()) setPrivateGuide(body.text)
+      })
+      .catch(() => undefined)
+    return () => controller.abort()
+  }, [active?.id, privateGuide])
   const navigate = (id: string) => {
     setQuery('')
     setActiveId(id)
+  }
+  const openGuide = (kind: 'public' | 'private') => {
+    setGuideCopyState('idle')
+    setGuide(kind)
+  }
+  const copyGuide = async (text: string) => {
+    setGuideCopyState('idle')
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text)
+        setGuideCopyState('copied')
+        return
+      }
+    } catch {
+      // 使用下方的文本选择复制兜底。
+    }
+    const area = guideRef.current
+    if (area) {
+      area.focus()
+      area.select()
+      try {
+        if (document.execCommand('copy')) {
+          setGuideCopyState('copied')
+          return
+        }
+      } catch {
+        // 手动选择复制。
+      }
+    }
+    setGuideCopyState('failed')
+  }
+  if (guide) {
+    const guideText = guide === 'private' ? (privateGuide ?? '') : mcpClientGuide
+    return (
+      <Dialog
+        title={guide === 'private' ? '本部署的 MCP 客户端配置指南' : 'MCP 客户端配置指南'}
+        close={close}
+        className="help-dialog"
+      >
+        <div className="help-guide">
+          <div className="help-guide-toolbar">
+            <button type="button" onClick={() => setGuide(null)}>
+              ← 返回使用指南
+            </button>
+            <button type="button" onClick={() => void copyGuide(guideText)}>
+              <Copy size={14} aria-hidden="true" /> 复制指南
+            </button>
+            <span role="status" aria-live="polite" className="muted small">
+              {guideCopyState === 'copied' ? (
+                <>
+                  <Check size={12} aria-hidden="true" /> 已复制指南
+                </>
+              ) : guideCopyState === 'failed' ? (
+                '复制失败，请手动选择文本复制'
+              ) : (
+                ''
+              )}
+            </span>
+          </div>
+          <p className="muted small">
+            {guide === 'private'
+              ? '这是仅本部署可见的补充 MCP 客户端配置指南。'
+              : '这是 MCP 客户端配置指南。'}
+            复制按钮会复制 Markdown 原文，可直接发给安装 MCP server 的 Agent。
+          </p>
+          <textarea
+            ref={guideRef}
+            readOnly
+            spellCheck={false}
+            className="help-guide-text"
+            aria-label="MCP 客户端配置指南内容"
+            value={guideText}
+          />
+        </div>
+      </Dialog>
+    )
   }
   return (
     <Dialog title="使用指南" close={close} className="help-dialog">
@@ -271,6 +367,24 @@ export function Help({
                   ))}
                   {active.id === 'shortcuts' && <ShortcutGuide />}
                 </div>
+                {active.id === 'agent' && (
+                  <section className="help-mcp-guide-links" aria-label="MCP 客户端配置指南">
+                    <h3>MCP 客户端配置指南</h3>
+                    <p className="muted small">
+                      完整的分步配置、验证、排错和可复制给安装 Agent 的提示词：
+                    </p>
+                    <div className="button-row">
+                      <button type="button" onClick={() => openGuide('public')}>
+                        查看 Mindme MCP 客户端配置指南
+                      </button>
+                      {privateGuide !== null && (
+                        <button type="button" onClick={() => openGuide('private')}>
+                          查看本部署补充指南
+                        </button>
+                      )}
+                    </div>
+                  </section>
+                )}
                 <nav className="help-related" aria-label="相关主题">
                   <span>接着了解</span>
                   {active.related.map((id) => (

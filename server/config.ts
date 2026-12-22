@@ -11,6 +11,8 @@ export interface ServerConfig extends AuthConfig {
   authMode: 'google' | 'passkey'
   /** 外部 Agent 连接默认开启；显式设置 AGENT_READONLY=false 时关闭。 */
   agentReadonly: boolean
+  /** 可选：仅本部署可读的补充 MCP 指南 Markdown 路径，不打包进公开源码。 */
+  privateMcpGuidePath: string | null
 }
 export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const origin = new URL(env.PUBLIC_ORIGIN ?? 'http://localhost:3180')
@@ -36,6 +38,9 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
     migrationRequired: env.MIGRATION_REQUIRED === 'true',
     authMode: env.AUTH_MODE === 'passkey' ? 'passkey' : 'google',
     agentReadonly: env.AGENT_READONLY !== 'false',
+    privateMcpGuidePath: env.MINDME_PRIVATE_MCP_GUIDE_PATH
+      ? resolve(env.MINDME_PRIVATE_MCP_GUIDE_PATH)
+      : null,
     GOOGLE_CLIENT_ID: env.GOOGLE_CLIENT_ID,
     ALLOWED_GOOGLE_EMAIL: env.ALLOWED_GOOGLE_EMAIL,
     ALLOWED_GOOGLE_SUB: env.ALLOWED_GOOGLE_SUB || undefined,
