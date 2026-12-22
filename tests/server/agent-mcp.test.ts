@@ -176,10 +176,13 @@ describe('MCP stdio 薄适配器', () => {
       'mindme_get_subtree',
       'mindme_list_maps',
       'mindme_propose_changes',
+      'mindme_propose_new_map',
       'mindme_search_nodes',
     ])
     const proposeTool = tools.find((tool) => tool.name === 'mindme_propose_changes')
     expect(JSON.stringify(proposeTool?.inputSchema)).toContain('add_tree')
+    const createTool = tools.find((tool) => tool.name === 'mindme_propose_new_map')
+    expect(JSON.stringify(createTool?.inputSchema)).toContain('nodes')
 
     const listResult = await client.callTool({ name: 'mindme_list_maps', arguments: {} })
     const list = JSON.parse(textOf(listResult))
@@ -280,5 +283,44 @@ describe('MCP stdio 薄适配器', () => {
     const appliedBody = JSON.parse(textOf(applied))
     expect(appliedBody.status).toBe('applied')
     expect(appliedBody.addedNodeIds).toHaveLength(1)
+  }, 20000)
+
+  it('MCP 可提交创建新脑图提案，仍需在 Mindme 确认', async () => {
+    const { config, connect, maps, request } = await fixture()
+    const created = await connect({ mapIds: [maps.mapA], allowCreateMap: true })
+    expect(created.status).toBe(201)
+    const deniedCreated = await connect({ mapIds: [maps.mapA] })
+    const deniedBundle = await bundleAdapter(await mkdtemp(join(tmpdir(), 'mindme-mcp-create-')))
+    const deniedClient = await openClient(
+      deniedBundle,
+      adapterEnv(config, deniedCreated.body.credential),
+    )
+    const denied = await deniedClient.callTool({
+      name: 'mindme_propose_new_map',
+      arguments: { title: '未授权的新图', nodes: [] },
+    })
+    expect((denied as { isError?: boolean }).isError).toBe(true)
+    expect(JSON.parse(textOf(denied)).code).toBe('FORBIDDEN')
+
+    const bundle = await bundleAdapter(await mkdtemp(join(tmpdir(), 'mindme-mcp-create-')))
+    const client = await openClient(bundle, adapterEnv(config, created.body.credential))
+    const result = await client.callTool({
+      name: 'mindme_propose_new_map',
+      arguments: {
+        title: 'MCP 新脑图',
+        summary: 'MCP 创建提案',
+        nodes: [{ text: '第一章', children: [{ text: '背景' }] }, { text: '第二章' }],
+      },
+    })
+    expect((result as { isError?: boolean }).isError).toBeFalsy()
+    const body = JSON.parse(textOf(result))
+    expect(body.status).toBe('pending')
+    expect(body.kind).toBe('create_map')
+    const proposals = await (
+      await request('/api/agent/proposals', { headers: { cookie: created.auth.cookie } })
+    ).json()
+    expect(
+      proposals.proposals.some((proposal: { id: string }) => proposal.id === body.proposalId),
+    ).toBe(true)
   }, 20000)
 })

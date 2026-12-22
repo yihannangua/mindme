@@ -648,6 +648,7 @@ describe('外部 Agent 按操作写入策略', () => {
       expect(connection?.permissions).toEqual(['read', 'write'])
       expect(connection?.writePolicy).toEqual(policy({ text: 'confirm', add: 'confirm' }))
       expect(connection?.writeLimits).toEqual({ singleNodes: 500, dailyNodes: 1000 })
+      expect(connection?.allowCreateMap).toBe(false)
     } finally {
       database.close()
     }
@@ -689,6 +690,8 @@ describe('外部 Agent 按操作写入策略', () => {
           .map((column) => column.name)
       expect(columns('agent_access')).toContain('affected_nodes')
       expect(columns('agent_proposals')).toContain('conflict_reason')
+      expect(columns('agent_proposals')).toContain('kind')
+      expect(columns('agent_proposals')).toContain('root_id')
     } finally {
       database.close()
     }

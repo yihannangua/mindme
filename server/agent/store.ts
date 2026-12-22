@@ -115,6 +115,8 @@ export interface AgentConnection {
   clientType: string
   scopeMode: AgentScopeMode
   confirmMode: AgentConfirmMode
+  /** 独立授予的“提交创建脑图提案”权限；默认关闭，不等于允许直接创建或自动写入。 */
+  allowCreateMap: boolean
   permissions: AgentPermission[]
   writePolicy: AgentWritePolicy
   writeLimits: AgentWriteLimits
@@ -184,6 +186,7 @@ const schema = `CREATE TABLE IF NOT EXISTS agent_connections (
   client_type TEXT NOT NULL,
   scope_mode TEXT NOT NULL CHECK (scope_mode IN ('specific','all')),
   confirm_mode TEXT NOT NULL CHECK (confirm_mode IN ('direct','confirm')),
+  allow_create_map INTEGER NOT NULL DEFAULT 0,
   permissions TEXT NOT NULL,
   created_at INTEGER NOT NULL,
   expires_at INTEGER,
@@ -246,6 +249,8 @@ CREATE TABLE IF NOT EXISTS agent_proposals (
   map_title TEXT NOT NULL,
   summary TEXT NOT NULL,
   ops TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'edit',
+  root_id TEXT,
   status TEXT NOT NULL,
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL,
@@ -284,6 +289,7 @@ interface ConnectionRow extends RowBase {
   client_type: string
   scope_mode: AgentScopeMode
   confirm_mode: AgentConfirmMode
+  allow_create_map: number
   permissions: string
   created_at: number
   expires_at: number | null
@@ -315,6 +321,8 @@ interface ProposalRow extends RowBase {
   map_title: string
   summary: string
   ops: string
+  kind: 'edit' | 'create_map'
+  root_id: string | null
   status: string
   created_at: number
   expires_at: number
@@ -331,6 +339,8 @@ export interface AgentProposalRecord {
   mapTitle: string
   summary: string
   ops: ProposalOp[]
+  kind: 'edit' | 'create_map'
+  rootId: string | null
   status: 'pending' | 'applying' | 'applied' | 'denied' | 'expired' | 'conflict'
   createdAt: number
   expiresAt: number
@@ -415,8 +425,11 @@ export class AgentStore {
           this.database.sql.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`)
       }
       ensureColumn('agent_connections', 'write_config', 'TEXT')
+      ensureColumn('agent_connections', 'allow_create_map', 'INTEGER NOT NULL DEFAULT 0')
       ensureColumn('agent_access', 'affected_nodes', 'INTEGER')
       ensureColumn('agent_proposals', 'conflict_reason', 'TEXT')
+      ensureColumn('agent_proposals', 'kind', "TEXT NOT NULL DEFAULT 'edit'")
+      ensureColumn('agent_proposals', 'root_id', 'TEXT')
     })
     this.pepper = options.pepper ?? this.loadPepper()
   }
@@ -492,6 +505,7 @@ export class AgentStore {
       clientType: row.client_type,
       scopeMode: row.scope_mode,
       confirmMode: row.confirm_mode,
+      allowCreateMap: row.allow_create_map === 1,
       permissions,
       writePolicy: writeConfig.policy,
       writeLimits: writeConfig.limits,
@@ -519,6 +533,7 @@ export class AgentStore {
     scopeMode: AgentScopeMode
     mapIds: string[]
     confirmMode: AgentConfirmMode
+    allowCreateMap: boolean
     expiresAt: number | null
     now: number
   }) {
@@ -526,13 +541,14 @@ export class AgentStore {
     const connection = this.database.transaction(() => {
       const id = crypto.randomUUID()
       this.database.sql.exec(
-        'INSERT INTO agent_connections(id,subject,name,client_type,scope_mode,confirm_mode,permissions,created_at,expires_at,auth_gen,token_hash) VALUES(?,?,?,?,?,?,?,?,?,0,?)',
+        'INSERT INTO agent_connections(id,subject,name,client_type,scope_mode,confirm_mode,allow_create_map,permissions,created_at,expires_at,auth_gen,token_hash) VALUES(?,?,?,?,?,?,?,?,?,?,0,?)',
         id,
         input.subject,
         input.name,
         input.clientType,
         input.scopeMode,
         input.confirmMode,
+        input.allowCreateMap ? 1 : 0,
         JSON.stringify(AGENT_PERMISSIONS),
         input.now,
         input.expiresAt,
@@ -967,6 +983,7 @@ export class AgentStore {
       scopeMode: AgentScopeMode
       mapIds: string[]
       confirmMode: AgentConfirmMode
+      allowCreateMap: boolean
       expiresAt: number | null
       writeConfig: AgentWriteConfig
     },
@@ -978,6 +995,7 @@ export class AgentStore {
     confirmChanged: boolean
     expiryChanged: boolean
     writeChanged: boolean
+    createMapChanged: boolean
   } | null {
     return this.database.transaction(() => {
       const before = this.getConnection(id)
@@ -988,12 +1006,14 @@ export class AgentStore {
       const scopeChanged =
         before.scopeMode !== next.scopeMode || (next.scopeMode === 'specific' && !sameMaps)
       const confirmChanged = before.confirmMode !== next.confirmMode
+      const createMapChanged = before.allowCreateMap !== next.allowCreateMap
       const expiryChanged = before.expiresAt !== next.expiresAt
       const writeChanged =
         JSON.stringify(before.writePolicy) !== JSON.stringify(next.writeConfig.policy) ||
         before.writeLimits.singleNodes !== next.writeConfig.limits.singleNodes ||
         before.writeLimits.dailyNodes !== next.writeConfig.limits.dailyNodes
-      const changed = scopeChanged || confirmChanged || expiryChanged || writeChanged
+      const changed =
+        scopeChanged || confirmChanged || createMapChanged || expiryChanged || writeChanged
       if (!changed)
         return {
           connection: before,
@@ -1002,15 +1022,17 @@ export class AgentStore {
           confirmChanged: false,
           expiryChanged: false,
           writeChanged: false,
+          createMapChanged: false,
         }
       const permissions: AgentPermission[] = before.permissions.includes('read') ? ['read'] : []
       // 兼容回滚到只认识 write 的旧版本：仅在 text/add 仍被允许时保留旧 write 标记。
       if (next.writeConfig.policy.text !== 'off' || next.writeConfig.policy.add !== 'off')
         permissions.push('write')
       this.database.sql.exec(
-        'UPDATE agent_connections SET scope_mode=?, confirm_mode=?, expires_at=?, write_config=?, permissions=?, auth_gen=auth_gen+1 WHERE id=?',
+        'UPDATE agent_connections SET scope_mode=?, confirm_mode=?, allow_create_map=?, expires_at=?, write_config=?, permissions=?, auth_gen=auth_gen+1 WHERE id=?',
         next.scopeMode,
         next.confirmMode,
+        next.allowCreateMap ? 1 : 0,
         next.expiresAt,
         JSON.stringify(next.writeConfig),
         JSON.stringify(permissions),
@@ -1037,7 +1059,7 @@ export class AgentStore {
         const allowed = new Set(next.mapIds)
         const pending = this.database.sql
           .exec<{ id: string; map_id: string }>(
-            "SELECT id,map_id FROM agent_proposals WHERE connection_id=? AND status='pending'",
+            "SELECT id,map_id FROM agent_proposals WHERE connection_id=? AND status='pending' AND kind='edit'",
             id,
           )
           .toArray()
@@ -1058,8 +1080,17 @@ export class AgentStore {
         confirmChanged,
         expiryChanged,
         writeChanged,
+        createMapChanged,
       }
     })
+  }
+  /** 创建脑图提案成功后，把新脑图加入指定范围连接的授权范围。 */
+  addMapToScope(connectionId: string, mapId: string) {
+    this.database.sql.exec(
+      'INSERT OR IGNORE INTO agent_scope_maps(connection_id,map_id) VALUES(?,?)',
+      connectionId,
+      mapId,
+    )
   }
   autoWriteByRequest(connectionId: string, requestId: string) {
     const row = this.database.sql
@@ -1119,12 +1150,14 @@ export class AgentStore {
     mapTitle: string
     summary: string
     ops: ProposalOp[]
+    kind?: 'edit' | 'create_map'
+    rootId?: string | null
     now: number
     ttlMs: number
   }) {
     const id = crypto.randomUUID()
     this.database.sql.exec(
-      'INSERT INTO agent_proposals(id,connection_id,request_id,map_id,map_title,summary,ops,status,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
+      'INSERT INTO agent_proposals(id,connection_id,request_id,map_id,map_title,summary,ops,kind,root_id,status,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
       id,
       input.connectionId,
       input.requestId,
@@ -1132,6 +1165,8 @@ export class AgentStore {
       input.mapTitle,
       input.summary,
       JSON.stringify(input.ops),
+      input.kind ?? 'edit',
+      input.rootId ?? null,
       'pending',
       input.now,
       input.now + input.ttlMs,
@@ -1147,6 +1182,8 @@ export class AgentStore {
       mapTitle: row.map_title,
       summary: row.summary,
       ops: JSON.parse(row.ops) as ProposalOp[],
+      kind: row.kind,
+      rootId: row.root_id,
       status: row.status as AgentProposalRecord['status'],
       createdAt: row.created_at,
       expiresAt: row.expires_at,
