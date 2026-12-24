@@ -30,6 +30,7 @@ import {
   type TextMeasure,
 } from '../layout/tree'
 import { linkGeometry, summaryGeometry } from './annotation-layout'
+import { Bot } from 'lucide-react'
 import { appStore } from '../app/store'
 import { MarkerIcon } from '../components/MarkerIcon'
 import { markerCategoryLabel, markerLabel } from '../persistence/marker-usage'
@@ -59,6 +60,8 @@ interface Props {
   linkSource?: string | null
   onLinkTarget?: (id: string) => void
   onLinkCancel?: () => void
+  /** 当前 mindme 对话依据的节点 id（仅视觉徽标，不写入脑图数据）。 */
+  aiContextAnchors?: string[]
 }
 function scopedMap(map: MindMap, scopeNodeId: string | null | undefined): MapContent {
   if (!scopeNodeId || scopeNodeId === map.rootId || !map.nodes[scopeNodeId]) return map
@@ -116,7 +119,10 @@ export function Canvas({
   linkSource,
   onLinkTarget,
   onLinkCancel,
+  aiContextAnchors,
 }: Props) {
+  const aiAnchorIds = useMemo(() => new Set(aiContextAnchors ?? []), [aiContextAnchors])
+
   const selectedId = selection.activeId,
     selectedIds = useMemo(() => new Set(selection.ids), [selection.ids])
   const container = useRef<HTMLDivElement>(null),
@@ -1048,6 +1054,26 @@ export function Canvas({
                       : {}),
                   }}
                 />
+                {aiAnchorIds.has(node.id) && (
+                  <g
+                    className="node-ai-anchor"
+                    data-ai-context-anchor="true"
+                    pointerEvents="none"
+                    transform={`translate(${width - 28} -18)`}
+                  >
+                    <title>当前 mindme 对话的上下文依据：本节点及其全部子节点</title>
+                    <circle className="node-ai-anchor-bg" cx={12} cy={12} r={12} />
+                    <Bot
+                      className="node-ai-anchor-bot"
+                      x={5}
+                      y={5}
+                      width={14}
+                      height={14}
+                      strokeWidth={2.1}
+                      aria-hidden="true"
+                    />
+                  </g>
+                )}
                 {Object.entries(node.markers).map(([category, value], i) => {
                   const markerCategory = category as MarkerCategory,
                     markerValue = value!

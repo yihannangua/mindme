@@ -11,6 +11,7 @@ export interface SessionInfo {
   subject?: string
   csrf?: string
   agentReadonly?: boolean
+  aiConfigured?: boolean
   devLogin?: boolean
   serverTime: number
 }

@@ -125,8 +125,9 @@ export function ImportDialog({
                   const backup = parseBackup(await file.text())
                   if (!alive.current) return
                   await importJson(backup)
+                  const aiCount = backup.aiConversations?.length ?? 0
                   setReport(
-                    `已恢复 ${backup.maps.length} 张脑图的新副本。历史版本和回收站不在备份范围内。`,
+                    `已恢复 ${backup.maps.length} 张脑图的新副本${aiCount ? `和 ${aiCount} 条 AI 对话` : ''}。历史版本和回收站不在备份范围内。`,
                   )
                 }
               })

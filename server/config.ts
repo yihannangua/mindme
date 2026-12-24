@@ -13,6 +13,11 @@ export interface ServerConfig extends AuthConfig {
   agentReadonly: boolean
   /** 可选：仅本部署可读的补充 MCP 指南 Markdown 路径，不打包进公开源码。 */
   privateMcpGuidePath: string | null
+  /**
+   * 内置 Agent API 密钥的 AES-256-GCM 主密钥（32 字节 base64）。
+   * 缺失或格式不合规时内置 Agent 明确不可用，绝不降级为明文保存。
+   */
+  aiEncryptionKey: string | null
 }
 export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const origin = new URL(env.PUBLIC_ORIGIN ?? 'http://localhost:3180')
@@ -41,6 +46,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
     privateMcpGuidePath: env.MINDME_PRIVATE_MCP_GUIDE_PATH
       ? resolve(env.MINDME_PRIVATE_MCP_GUIDE_PATH)
       : null,
+    aiEncryptionKey: env.MINDME_AI_ENCRYPTION_KEY ?? null,
     GOOGLE_CLIENT_ID: env.GOOGLE_CLIENT_ID,
     ALLOWED_GOOGLE_EMAIL: env.ALLOWED_GOOGLE_EMAIL,
     ALLOWED_GOOGLE_SUB: env.ALLOWED_GOOGLE_SUB || undefined,
