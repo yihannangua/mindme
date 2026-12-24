@@ -320,6 +320,29 @@ describe('AI 助手未配置加密密钥', () => {
 })
 
 describe('AI 助手鉴权与连接管理', () => {
+  it('启动和就绪检查不创建 ai_* 表，首次 AI 请求才初始化', async () => {
+    const { app, request, login } = await fixture()
+    const aiTables = () =>
+      app.database.sql
+        .exec<{ name: string }>(
+          "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'ai_%' ORDER BY name",
+        )
+        .toArray()
+        .map((row) => row.name)
+
+    expect(aiTables()).toEqual([])
+    expect((await request('/api/health')).status).toBe(200)
+    expect((await request('/api/ready')).status).toBe(200)
+    expect(aiTables()).toEqual([])
+    const auth = await login()
+    expect(aiTables()).toEqual([])
+
+    expect((await request('/api/ai/settings', { headers: { cookie: auth.cookie } })).status).toBe(
+      200,
+    )
+    expect(aiTables()).toContain('ai_providers')
+  })
+
   it('匿名 401、缺 CSRF 403、正常会话可用', async () => {
     const { request, login } = await fixture()
     expect((await request('/api/ai/settings')).status).toBe(401)

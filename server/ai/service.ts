@@ -487,17 +487,26 @@ function readConversationPayload(
 }
 
 export class AiService {
-  readonly store: AiStore
   readonly keyState: AiEncryptionState
-  readonly conversationStore: AiConversationStore
+  private aiStore: AiStore | null = null
+  private aiConversationStore: AiConversationStore | null = null
 
   constructor(
     private readonly database: ServerDatabase,
     private readonly options: AiServiceOptions,
   ) {
-    this.store = new AiStore(database)
     this.keyState = parseAiEncryptionKey(options.encryptionKey)
-    this.conversationStore = new AiConversationStore(database)
+  }
+
+  // 延迟到首次 AI 请求才建表：启动、健康检查与部署兼容核验不得改变数据库 schema。
+  get store(): AiStore {
+    if (!this.aiStore) this.aiStore = new AiStore(this.database)
+    return this.aiStore
+  }
+
+  get conversationStore(): AiConversationStore {
+    if (!this.aiConversationStore) this.aiConversationStore = new AiConversationStore(this.database)
+    return this.aiConversationStore
   }
 
   get configured() {
