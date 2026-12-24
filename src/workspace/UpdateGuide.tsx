@@ -240,7 +240,7 @@ export function UpdateGuide({
               <h3>交给 Agent 部署</h3>
               <p className="muted small">
                 如果你使用 Agent 管理部署，可以直接把下面的任务交给它。Mindme
-                不会自动执行，也不会复用外部 Agent凭据。
+                不会自动执行，也不会复用MCP 连接凭据。
               </p>
               <textarea
                 ref={promptRef}

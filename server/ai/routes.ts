@@ -23,7 +23,7 @@ function sseResponse(events: AsyncGenerator<AiSseEvent, void, void>): Response {
             encodeEvent({
               type: 'error',
               code: 'AI_INTERNAL',
-              message: '内置 Agent 流处理意外中止，请重试。',
+              message: 'AI 助手流处理意外中止，请重试。',
             }),
           )
           controller.enqueue(encodeEvent({ type: 'message', status: 'error' }))
@@ -61,11 +61,11 @@ function mapError(error: unknown): Response {
   if (error instanceof AiApiError)
     return json({ error: error.message, code: error.code, ...error.extra }, error.status)
   if (error instanceof AiBaseUrlError) return json({ error: error.message, code: error.code }, 400)
-  return json({ error: '内置 Agent 请求失败，请稍后重试。', code: 'AI_INTERNAL' }, 500)
+  return json({ error: 'AI 助手请求失败，请稍后重试。', code: 'AI_INTERNAL' }, 500)
 }
 
 /**
- * 内置 Agent 的用户接口：调用方必须已经通过登录会话与 CSRF 校验。
+ * AI 助手的用户接口：调用方必须已经通过登录会话与 CSRF 校验。
  * 不提供匿名或 bearer 入口；匿名请求由 app.ts 统一返回 401。
  */
 export class AiHttp {

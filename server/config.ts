@@ -9,13 +9,13 @@ export interface ServerConfig extends AuthConfig {
   development: boolean
   migrationRequired: boolean
   authMode: 'google' | 'passkey'
-  /** 外部 Agent 连接默认开启；显式设置 AGENT_READONLY=false 时关闭。 */
+  /** MCP 连接默认开启；显式设置 AGENT_READONLY=false 时关闭。 */
   agentReadonly: boolean
   /** 可选：仅本部署可读的补充 MCP 指南 Markdown 路径，不打包进公开源码。 */
   privateMcpGuidePath: string | null
   /**
-   * 内置 Agent API 密钥的 AES-256-GCM 主密钥（32 字节 base64）。
-   * 缺失或格式不合规时内置 Agent 明确不可用，绝不降级为明文保存。
+   * AI 助手 API 密钥的 AES-256-GCM 主密钥（32 字节 base64）。
+   * 缺失或格式不合规时AI 助手明确不可用，绝不降级为明文保存。
    */
   aiEncryptionKey: string | null
 }

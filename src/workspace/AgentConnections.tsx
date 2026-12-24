@@ -447,7 +447,7 @@ async function request<T>(path: string, init: RequestInit = {}) {
   return body
 }
 
-/** 外部 Agent与提案管理：创建、撤销、逐次审批、写入提案与访问摘要。 */
+/** MCP 连接与提案管理：创建、撤销、逐次审批、写入提案与访问摘要。 */
 export function AgentConnections({
   close,
   csrf,
@@ -523,7 +523,7 @@ export function AgentConnections({
   useEffect(() => {
     if (!enabled) return
     void load().catch((caught: unknown) =>
-      setError(caught instanceof Error ? caught.message : '读取外部 Agent失败'),
+      setError(caught instanceof Error ? caught.message : '读取MCP 连接失败'),
     )
     // 待确认请求可能在对话框打开后才出现，定时刷新让审批无需关闭重开。
     const timer = setInterval(() => {
@@ -534,9 +534,9 @@ export function AgentConnections({
 
   if (!enabled)
     return (
-      <Dialog title="外部 Agent（未启用）" close={close} wide>
+      <Dialog title="MCP 连接（未启用）" close={close} wide>
         <p className="muted">
-          外部 Agent当前在服务端未启用。自托管部署默认开启；当前实例可能显式设置了{' '}
+          MCP 连接当前在服务端未启用。自托管部署默认开启；当前实例可能显式设置了{' '}
           <code>AGENT_READONLY=false</code>，或仍在使用旧版服务端。
         </p>
         <section className="agent-card">
@@ -547,7 +547,7 @@ export function AgentConnections({
               <code>AGENT_READONLY=true</code>。从旧版本升级的用户无需新增变量，默认即开启。
             </li>
             <li>重新创建应用容器（仅重启不会重新读取 env_file）。</li>
-            <li>刷新本页并重新登录，再返回左侧栏「外部 Agent」创建授权连接。</li>
+            <li>刷新本页并重新登录，再返回左侧栏「MCP 连接」创建授权连接。</li>
           </ol>
           <p className="muted">
             可通过 <code>/api/health</code> 与 <code>/auth/session</code> 的{' '}
@@ -579,11 +579,11 @@ export function AgentConnections({
     run(async () => {
       if (scopeMode === 'specific' && selected.length === 0)
         throw new Error('请选择至少一张授权脑图')
-      if (!acknowledged) throw new Error('请先确认内容可能发送到外部 Agent 或模型服务')
+      if (!acknowledged) throw new Error('请先确认内容可能发送到MCP 连接或模型服务')
       if (writeScopeMode === 'branch' && writeScopeBranches.length === 0)
         throw new Error('指定分支写入范围至少选择一个分支')
       const created = await post('/api/agent/connections', {
-        name: name.trim() || '外部 Agent',
+        name: name.trim() || 'MCP 连接',
         clientType,
         scopeMode,
         mapIds: scopeMode === 'specific' ? selected : [],
@@ -764,9 +764,9 @@ export function AgentConnections({
   const mapTitle = (mapId: string) => maps.find((map) => map.id === mapId)?.title ?? mapId
 
   return (
-    <Dialog title="外部 Agent" close={close} wide>
+    <Dialog title="MCP 连接" close={close} wide>
       <p className="muted">
-        外部 Agent 使用独立凭据，只能访问你明确授权的服务端已同步内容。每类写操作可设为
+        MCP 连接使用独立凭据，只能访问你明确授权的服务端已同步内容。每类写操作可设为
         不允许、需确认或自动；自动操作不逐次确认。连接设置可随时编辑，不共享浏览器会话、 Passkey
         或恢复码。撤销连接或过期后立即停止新的访问。
       </p>
@@ -904,7 +904,7 @@ export function AgentConnections({
             checked={acknowledged}
             onChange={(event) => setAcknowledged(event.target.checked)}
           />
-          我了解脑图内容可能进入外部 Agent、对话记录或模型服务，且发送后无法收回。
+          我了解脑图内容可能进入MCP 连接、对话记录或模型服务，且发送后无法收回。
         </label>
         <p className="field-label">写入操作授权（每类可随时修改）</p>
         <WritePolicyEditor value={writePolicy} onChange={setWritePolicy} prefix="创建连接：" />
@@ -950,9 +950,7 @@ export function AgentConnections({
               <b>{category.label}</b>：{category.values.map((value) => value.label).join('、')}
             </p>
           ))}
-          <p className="muted small">
-            外部 Agent 可通过工具 mindme_get_marker_catalog 获取同一目录。
-          </p>
+          <p className="muted small">MCP 连接可通过工具 mindme_get_marker_catalog 获取同一目录。</p>
         </details>
         <label className="agent-check">
           <input
@@ -974,7 +972,7 @@ export function AgentConnections({
 
       <section className="agent-card">
         <h3>待确认读取（{approvals.length}）</h3>
-        <p className="muted">页面每 4 秒自动刷新；外部 Agent 等待确认通常不超过 1 分钟。</p>
+        <p className="muted">页面每 4 秒自动刷新；MCP 连接等待确认通常不超过 1 分钟。</p>
         {approvals.length === 0 && <p className="muted">暂无待确认请求。</p>}
         {approvals.map((approval) => (
           <div className="agent-approval" key={approval.id}>
@@ -1037,7 +1035,7 @@ export function AgentConnections({
           return (
             <div className="agent-proposal" key={proposal.id}>
               <p>
-                <b>{proposal.connectionName ?? '外部 Agent'}</b> ·{' '}
+                <b>{proposal.connectionName ?? 'MCP 连接'}</b> ·{' '}
                 {proposal.kind === 'create_map' ? '创建新脑图：' : ''}
                 {proposal.mapTitle}
               </p>
@@ -1133,7 +1131,7 @@ export function AgentConnections({
           {conflicts.map((conflict) => (
             <div className="agent-conflict" key={conflict.id}>
               <p>
-                <b>{conflict.connectionName ?? '外部 Agent'}</b> ·{' '}
+                <b>{conflict.connectionName ?? 'MCP 连接'}</b> ·{' '}
                 {conflict.kind === 'create_map' ? '创建新脑图：' : ''}
                 {conflict.mapTitle}
               </p>

@@ -44,7 +44,7 @@ const sheet1 = `<?xml version="1.0" encoding="UTF-8"?>
 const pngBase64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
 
-describe('内置 Agent 附件解析', () => {
+describe('AI 助手附件解析', () => {
   it('解析 .docx 段落、文字与制表符', () => {
     const text = extractDocxText(zip({ 'word/document.xml': wordDocument }))
     expect(text).toContain('预算说明')

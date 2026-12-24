@@ -60,7 +60,7 @@ async function call<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const data = (await response.json().catch(() => ({}))) as Record<string, unknown>
   if (!response.ok) {
     throw new AiClientError(
-      typeof data.error === 'string' ? data.error : `内置 Agent 请求失败（${response.status}）`,
+      typeof data.error === 'string' ? data.error : `AI 助手请求失败（${response.status}）`,
       response.status,
       typeof data.code === 'string' ? data.code : undefined,
       data.preview as AiContextPreview | undefined,
@@ -244,7 +244,7 @@ export async function streamAiTurn(
   if (!response.ok) {
     const data = (await response.json().catch(() => ({}))) as Record<string, unknown>
     throw new AiClientError(
-      typeof data.error === 'string' ? data.error : `内置 Agent 请求失败（${response.status}）`,
+      typeof data.error === 'string' ? data.error : `AI 助手请求失败（${response.status}）`,
       response.status,
       typeof data.code === 'string' ? data.code : undefined,
       data.preview as AiContextPreview | undefined,
@@ -253,9 +253,9 @@ export async function streamAiTurn(
     )
   }
   if (!response.headers.get('content-type')?.includes('text/event-stream'))
-    throw new AiClientError('内置 Agent 返回了无法识别的响应格式', response.status)
+    throw new AiClientError('AI 助手返回了无法识别的响应格式', response.status)
   const reader = response.body?.getReader()
-  if (!reader) throw new AiClientError('内置 Agent 没有返回响应内容', response.status)
+  if (!reader) throw new AiClientError('AI 助手没有返回响应内容', response.status)
   const decoder = new TextDecoder('utf-8')
   let buffer = ''
   let dataLines: string[] = []

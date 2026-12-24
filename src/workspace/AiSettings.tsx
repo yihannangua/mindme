@@ -59,7 +59,7 @@ function formFromProvider(provider: AiProviderView): FormState {
 }
 
 /**
- * 内置 Agent 模型设置：多个命名连接、密钥（只写不回显）、模型列表与手填、默认连接。
+ * AI 助手模型设置：多个命名连接、密钥（只写不回显）、模型列表与手填、默认连接。
  * 永不显示完整密钥；留空保存表示保留原密钥。
  */
 export function AiSettings({ close, csrf, notify }: Props) {
@@ -356,7 +356,7 @@ export function AiSettings({ close, csrf, notify }: Props) {
   const formTitle = form?.id ? (adding ? '模型连接已添加' : '编辑模型连接') : '新增模型连接'
 
   return (
-    <Dialog title="内置 Agent 模型设置" close={close} wide className="ai-settings-dialog">
+    <Dialog title="AI 助手模型设置" close={close} wide className="ai-settings-dialog">
       {loadError && (
         <p className="error-message" role="alert">
           {loadError}
@@ -365,7 +365,7 @@ export function AiSettings({ close, csrf, notify }: Props) {
       {!settings && !loadError && <p className="muted">正在读取模型设置…</p>}
       {settings && !settings.configured && (
         <div className="ai-warning" role="alert">
-          <b>内置 Agent 暂不可用</b>
+          <b>AI 助手暂不可用</b>
           <p>{settings.unavailableReason ?? '服务器未配置加密密钥。'}</p>
           <p className="muted small">
             请在服务器私有环境文件中配置 <code>{settings.encryptionKeyHintRequired}</code>
@@ -544,10 +544,10 @@ export function AiSettings({ close, csrf, notify }: Props) {
           )}
 
           {!form && settings && writePolicy && (
-            <section className="ai-write-settings" aria-label="内置 Agent 写入授权与限额">
+            <section className="ai-write-settings" aria-label="AI 助手写入授权与限额">
               <h3>写入授权与限额</h3>
               <p className="muted small">
-                内置 Agent 的写入策略与外部 Agent 完全独立。默认五类都「需确认」。
+                AI 助手的写入策略与MCP 连接完全独立。默认五类都「需确认」。
                 「不允许」由服务端强制拒绝；「自动应用」会在范围、冲突与限额检查通过后直接修改脑图。
               </p>
               <div className="ai-write-policy-grid">
@@ -622,7 +622,7 @@ export function AiSettings({ close, csrf, notify }: Props) {
             </section>
           )}
           {!form && settings && (
-            <section className="ai-usage-settings" aria-label="内置 Agent 调用限额与用量">
+            <section className="ai-usage-settings" aria-label="AI 助手调用限额与用量">
               <h3>调用限额与用量</h3>
               <p className="muted small">
                 每次向上游发出的调用（含失败或取消）都会计入每日调用次数。输入/输出 token

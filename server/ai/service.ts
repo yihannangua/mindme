@@ -327,8 +327,8 @@ function contextErrorBody(error: unknown): { status: number; body: AiHttpErrorBo
 }
 
 /**
- * 内置 Agent M1 服务：模型连接/设置、上下文预览与流式只读问答。
- * 本阶段不保存对话、不写脑图、不调用外部 Agent 的凭据或接口。
+ * AI 助手 M1 服务：模型连接/设置、上下文预览与流式只读问答。
+ * 本阶段不保存对话、不写脑图、不调用MCP 连接的凭据或接口。
  */
 function aiWriteDay(now: number): string {
   return new Date(now + 8 * 3600 * 1000).toISOString().slice(0, 10)
@@ -508,7 +508,7 @@ export class AiService {
     if (!this.keyState.key)
       throw new AiApiError(
         'AI_NOT_CONFIGURED',
-        this.keyState.error ?? '服务器未配置内置 Agent 加密密钥，内置 Agent 不可用。',
+        this.keyState.error ?? '服务器未配置AI 助手加密密钥，AI 助手不可用。',
         503,
       )
     return this.keyState.key

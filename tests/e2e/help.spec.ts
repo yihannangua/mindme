@@ -10,8 +10,8 @@ const categories = [
   '导入与备份',
   '保存、离线与同步',
   '登录与账号恢复',
-  '外部 Agent',
-  '内置 Agent',
+  'MCP 连接',
+  'AI 助手',
   '常见问题与限制',
 ]
 
@@ -68,7 +68,7 @@ test('三组配图加载完整且有图注/替代文本，同步状态图准确�
   await expect(overview).toHaveJSProperty('naturalWidth', 1440)
   await expect(
     help.getByText(
-      '脑图列表，以及导入、备份、回收站、快捷键、使用指南等入口；登录后还会出现「外部 Agent」。',
+      '脑图列表，以及导入、备份、回收站、快捷键、使用指南等入口；登录后还会出现「MCP 连接」。',
     ),
   ).toBeVisible()
   await expect(help.getByRole('link', { name: '查看原图' })).toHaveAttribute('target', '_blank')
@@ -181,7 +181,7 @@ test('窄屏帮助独立滚动，弹窗操作保留画布的内容、选择和�
   await page.screenshot({ path: testInfo.outputPath('使用指南-窄屏.png') })
 })
 
-test('帮助文档覆盖连线、概括和外部 Agent', async ({ page }) => {
+test('帮助文档覆盖连线、概括和MCP 连接', async ({ page }) => {
   await page.goto('/')
   await page.getByRole('button', { name: '使用指南', exact: true }).click()
   const help = page.getByRole('dialog'),
@@ -192,7 +192,7 @@ test('帮助文档覆盖连线、概括和外部 Agent', async ({ page }) => {
   await expect(
     help.getByRole('complementary', { name: '连线不包含在当前 JSON 导出中' }),
   ).toContainText('不保留跨节点连线')
-  await nav.getByRole('button', { name: /^外部 Agent/ }).click()
+  await nav.getByRole('button', { name: /^MCP 连接/ }).click()
   await expect(
     help.getByRole('heading', { name: '创建连接与一次性凭据', exact: true }),
   ).toBeVisible()
@@ -218,7 +218,7 @@ test('帮助文档覆盖连线、概括和外部 Agent', async ({ page }) => {
   )
   await help.getByRole('searchbox', { name: '搜索帮助文章' }).fill('MINDME_AGENT_TOKEN')
   await expect(nav.getByRole('button')).toHaveCount(1)
-  await expect(nav.getByRole('button', { name: /^外部 Agent/ })).toBeVisible()
+  await expect(nav.getByRole('button', { name: /^MCP 连接/ })).toBeVisible()
 })
 
 test('使用指南可打开并复制 MCP 客户端配置指南', async ({ page, context, browserName }) => {
@@ -230,7 +230,7 @@ test('使用指南可打开并复制 MCP 客户端配置指南', async ({ page, 
   const help = page.getByRole('dialog')
   await help
     .getByRole('navigation', { name: '帮助栏目' })
-    .getByRole('button', { name: /^外部 Agent/ })
+    .getByRole('button', { name: /^MCP 连接/ })
     .click()
   await expect(
     help.getByRole('button', { name: '查看 Mindme MCP 客户端配置指南', exact: true }),

@@ -1,5 +1,5 @@
 /**
- * 内置 Agent 的服务端与浏览器共享类型、边界与模型能力表。
+ * AI 助手的服务端与浏览器共享类型、边界与模型能力表。
  * M1：模型连接、上下文选择与流式只读问答；M2：提案写入与五类三档授权。
  */
 
@@ -30,7 +30,7 @@ export const AI_LIMITS = {
   /** 没有能力表时的保守上下文窗口与安全余量。 */
   defaultContextWindow: 32768,
   safetyTokens: 512,
-  /** 为内置 Agent 系统说明（规则/格式/M2 写入工具说明）预留的估算 tokens。 */
+  /** 为AI 助手系统说明（规则/格式/M2 写入工具说明）预留的估算 tokens。 */
   systemPromptReserveTokens: 4096,
   /** 上游流式响应累计读取字节上限。 */
   maxResponseBytes: 2 * 1024 * 1024,
@@ -193,7 +193,7 @@ export interface AiWriteUsageView {
 }
 
 export interface AiSettingsView {
-  /** 服务器正确配置了 MINDME_AI_ENCRYPTION_KEY 才为 true；否则内置 Agent 不可用。 */
+  /** 服务器正确配置了 MINDME_AI_ENCRYPTION_KEY 才为 true；否则AI 助手不可用。 */
   configured: boolean
   unavailableReason: string | null
   providers: AiProviderView[]

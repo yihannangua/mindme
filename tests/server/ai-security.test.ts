@@ -14,7 +14,7 @@ import {
 
 const keyText = Buffer.alloc(32, 7).toString('base64')
 
-describe('内置 Agent 密钥加密', () => {
+describe('AI 助手密钥加密', () => {
   it('解析 32 字节 base64 主密钥；缺失或不合规时明确不可用', () => {
     expect(parseAiEncryptionKey(null).key).toBeNull()
     expect(parseAiEncryptionKey(null).error).toContain('MINDME_AI_ENCRYPTION_KEY')

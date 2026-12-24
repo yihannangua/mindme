@@ -507,23 +507,23 @@ test('两端批量拖拽挂接整批同步，另一端保持后代层级并收�
   }
 })
 
-test('外部 Agent默认开启并从侧栏打开授权界面', async ({ browser }) => {
+test('MCP 连接默认开启并从侧栏打开授权界面', async ({ browser }) => {
   const context = await browser.newContext()
   try {
     await login(context)
     const page = await context.newPage()
     await page.goto(base)
-    const entry = page.getByRole('button', { name: '外部 Agent', exact: true })
+    const entry = page.getByRole('button', { name: 'MCP 连接', exact: true })
     await expect(entry).toBeVisible({ timeout: 20000 })
     await entry.click()
-    await expect(page.getByRole('heading', { name: '外部 Agent', exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'MCP 连接', exact: true })).toBeVisible()
     await expect(page.getByRole('heading', { name: '创建连接', exact: true })).toBeVisible()
   } finally {
     await context.close()
   }
 })
 
-test('外部 Agent 一次新增整棵树，在审批页级联取消分支后应用', async ({ browser }) => {
+test('MCP 连接一次新增整棵树，在审批页级联取消分支后应用', async ({ browser }) => {
   const context = await browser.newContext()
   try {
     const session = await login(context)
@@ -601,7 +601,7 @@ test('外部 Agent 一次新增整棵树，在审批页级联取消分支后应�
     await expect(page.getByRole('button', { name: `节点 ${mapName}`, exact: true })).toBeVisible({
       timeout: 20000,
     })
-    await page.getByRole('button', { name: '外部 Agent', exact: true }).click()
+    await page.getByRole('button', { name: 'MCP 连接', exact: true }).click()
     await expect(page.getByRole('heading', { name: '待确认提案（1）', exact: true })).toBeVisible({
       timeout: 20000,
     })
@@ -633,7 +633,7 @@ test('外部 Agent 一次新增整棵树，在审批页级联取消分支后应�
   }
 })
 
-test('外部 Agent 的写操作授权可在授权后编辑，并按 auto 策略直接新增', async ({ browser }) => {
+test('MCP 连接的写操作授权可在授权后编辑，并按 auto 策略直接新增', async ({ browser }) => {
   const context = await browser.newContext()
   try {
     const session = await login(context)
@@ -686,8 +686,8 @@ test('外部 Agent 的写操作授权可在授权后编辑，并按 auto 策略�
 
     const page = await context.newPage()
     await page.goto(base)
-    await page.getByRole('button', { name: '外部 Agent', exact: true }).click()
-    await expect(page.getByRole('heading', { name: '外部 Agent', exact: true })).toBeVisible()
+    await page.getByRole('button', { name: 'MCP 连接', exact: true }).click()
+    await expect(page.getByRole('heading', { name: 'MCP 连接', exact: true })).toBeVisible()
     const card = page.locator('.agent-connection').filter({ hasText: connectionName })
     await expect(card).toBeVisible()
     await card.getByRole('button', { name: '编辑设置', exact: true }).click()
@@ -732,7 +732,7 @@ test('外部 Agent 的写操作授权可在授权后编辑，并按 auto 策略�
   }
 })
 
-test('外部 Agent可改范围等设置，越界提案显示为冲突', async ({ browser }) => {
+test('MCP 连接可改范围等设置，越界提案显示为冲突', async ({ browser }) => {
   const context = await browser.newContext()
   try {
     const session = await login(context)
@@ -805,7 +805,7 @@ test('外部 Agent可改范围等设置，越界提案显示为冲突', async ({
 
     const page = await context.newPage()
     await page.goto(base)
-    await page.getByRole('button', { name: '外部 Agent', exact: true }).click()
+    await page.getByRole('button', { name: 'MCP 连接', exact: true }).click()
     const card = page.locator('.agent-connection').filter({ hasText: connectionName })
     await expect(card).toBeVisible({ timeout: 20000 })
     await expect(card).toContainText('创建于')
@@ -870,7 +870,7 @@ test('外部 Agent可改范围等设置，越界提案显示为冲突', async ({
   }
 })
 
-test('外部 Agent 创建新脑图提案需在 Mindme 确认，确认后可改文字并创建', async ({ browser }) => {
+test('MCP 连接创建新脑图提案需在 Mindme 确认，确认后可改文字并创建', async ({ browser }) => {
   const context = await browser.newContext()
   try {
     const session = await login(context)
@@ -900,7 +900,7 @@ test('外部 Agent 创建新脑图提案需在 Mindme 确认，确认后可改�
 
     const page = await context.newPage()
     await page.goto(base)
-    await page.getByRole('button', { name: '外部 Agent', exact: true }).click()
+    await page.getByRole('button', { name: 'MCP 连接', exact: true }).click()
     const card = page.locator('.agent-connection').filter({ hasText: connectionName })
     await expect(card).toBeVisible({ timeout: 20000 })
     await expect(card).toContainText('创建脑图：不允许')
@@ -964,7 +964,7 @@ test('外部 Agent 创建新脑图提案需在 Mindme 确认，确认后可改�
   }
 })
 
-test('外部 Agent 分支写入范围：设置、越界拒绝、分支移动暂停与确认恢复', async ({ browser }) => {
+test('MCP 连接分支写入范围：设置、越界拒绝、分支移动暂停与确认恢复', async ({ browser }) => {
   const context = await browser.newContext()
   try {
     const session = await login(context)
@@ -1025,7 +1025,7 @@ test('外部 Agent 分支写入范围：设置、越界拒绝、分支移动暂�
     await expect(page.getByRole('button', { name: '已同步', exact: true })).toBeVisible({
       timeout: 20000,
     })
-    await page.getByRole('button', { name: '外部 Agent', exact: true }).click()
+    await page.getByRole('button', { name: 'MCP 连接', exact: true }).click()
     const card = page.locator('.agent-connection').filter({ hasText: connectionName })
     await expect(card).toBeVisible({ timeout: 20000 })
     await expect(card).toContainText('写入范围：整图')
