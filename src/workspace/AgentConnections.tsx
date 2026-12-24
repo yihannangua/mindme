@@ -447,7 +447,7 @@ async function request<T>(path: string, init: RequestInit = {}) {
   return body
 }
 
-/** 外部 Agent 连接与提案管理：创建、撤销、逐次审批、写入提案与访问摘要。 */
+/** 外部 Agent与提案管理：创建、撤销、逐次审批、写入提案与访问摘要。 */
 export function AgentConnections({
   close,
   csrf,
@@ -523,7 +523,7 @@ export function AgentConnections({
   useEffect(() => {
     if (!enabled) return
     void load().catch((caught: unknown) =>
-      setError(caught instanceof Error ? caught.message : '读取 Agent 连接失败'),
+      setError(caught instanceof Error ? caught.message : '读取外部 Agent失败'),
     )
     // 待确认请求可能在对话框打开后才出现，定时刷新让审批无需关闭重开。
     const timer = setInterval(() => {
@@ -534,9 +534,9 @@ export function AgentConnections({
 
   if (!enabled)
     return (
-      <Dialog title="Agent 连接（未启用）" close={close} wide>
+      <Dialog title="外部 Agent（未启用）" close={close} wide>
         <p className="muted">
-          外部 Agent 连接当前在服务端未启用。自托管部署默认开启；当前实例可能显式设置了{' '}
+          外部 Agent当前在服务端未启用。自托管部署默认开启；当前实例可能显式设置了{' '}
           <code>AGENT_READONLY=false</code>，或仍在使用旧版服务端。
         </p>
         <section className="agent-card">
@@ -547,7 +547,7 @@ export function AgentConnections({
               <code>AGENT_READONLY=true</code>。从旧版本升级的用户无需新增变量，默认即开启。
             </li>
             <li>重新创建应用容器（仅重启不会重新读取 env_file）。</li>
-            <li>刷新本页并重新登录，再返回左侧栏「Agent 连接」创建授权连接。</li>
+            <li>刷新本页并重新登录，再返回左侧栏「外部 Agent」创建授权连接。</li>
           </ol>
           <p className="muted">
             可通过 <code>/api/health</code> 与 <code>/auth/session</code> 的{' '}
@@ -583,7 +583,7 @@ export function AgentConnections({
       if (writeScopeMode === 'branch' && writeScopeBranches.length === 0)
         throw new Error('指定分支写入范围至少选择一个分支')
       const created = await post('/api/agent/connections', {
-        name: name.trim() || '外部 Agent 连接',
+        name: name.trim() || '外部 Agent',
         clientType,
         scopeMode,
         mapIds: scopeMode === 'specific' ? selected : [],
@@ -764,7 +764,7 @@ export function AgentConnections({
   const mapTitle = (mapId: string) => maps.find((map) => map.id === mapId)?.title ?? mapId
 
   return (
-    <Dialog title="Agent 连接" close={close} wide>
+    <Dialog title="外部 Agent" close={close} wide>
       <p className="muted">
         外部 Agent 使用独立凭据，只能访问你明确授权的服务端已同步内容。每类写操作可设为
         不允许、需确认或自动；自动操作不逐次确认。连接设置可随时编辑，不共享浏览器会话、 Passkey

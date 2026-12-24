@@ -69,6 +69,7 @@ interface Props {
   onLinkStart: () => void
   onSummarize: () => void
   onFit: (paneId: string) => void
+  aiContextAnchors: { mapId: string; nodeIds: string[] } | null
 }
 
 function replacePane(
@@ -328,6 +329,7 @@ export function Workspace({
   onLinkStart,
   onSummarize,
   onFit,
+  aiContextAnchors,
 }: Props) {
   const workspaceRef = useRef(workspace),
     saveStateRef = useRef(saveState),
@@ -1091,6 +1093,7 @@ export function Workspace({
               linkSource={workspace.activePaneId === pane.id ? linkSource : null}
               onLinkTarget={onLinkTarget}
               onLinkCancel={onLinkCancel}
+              aiContextAnchors={aiContextAnchors?.mapId === map.id ? aiContextAnchors.nodeIds : []}
             />
           ) : (
             <div className="workspace-pane-empty">请选择脑图</div>

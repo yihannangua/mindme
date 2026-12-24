@@ -10,11 +10,12 @@ const categories = [
   '导入与备份',
   '保存、离线与同步',
   '登录与账号恢复',
-  '外部 Agent 连接',
+  '外部 Agent',
+  '内置 Agent',
   '常见问题与限制',
 ]
 
-test('使用指南十一个栏目、正文搜索、安全提示、相关主题和空结果', async ({ page }) => {
+test('使用指南十二个栏目、正文搜索、安全提示、相关主题和空结果', async ({ page }) => {
   await page.goto('/')
   const open = page.getByRole('button', { name: '使用指南', exact: true })
   await open.focus()
@@ -23,7 +24,7 @@ test('使用指南十一个栏目、正文搜索、安全提示、相关主题�
   const nav = dialog.getByRole('navigation', { name: '帮助栏目' })
   const search = dialog.getByRole('searchbox', { name: '搜索帮助文章' })
   await expect(search).toBeFocused()
-  await expect(nav.getByRole('button')).toHaveCount(11)
+  await expect(nav.getByRole('button')).toHaveCount(12)
   for (const title of categories) {
     const link = nav.getByRole('button', { name: new RegExp(`^${title}`) })
     await link.click()
@@ -41,7 +42,7 @@ test('使用指南十一个栏目、正文搜索、安全提示、相关主题�
     .getByRole('button', { name: /保存、离线与同步/ })
     .click()
   await expect(search).toHaveValue('')
-  await expect(nav.getByRole('button')).toHaveCount(11)
+  await expect(nav.getByRole('button')).toHaveCount(12)
   await expect(dialog.getByRole('heading', { name: '保存、离线与同步', exact: true })).toBeVisible()
   await expect(
     dialog.getByRole('complementary', { name: '不要清除站点数据来排查同步' }),
@@ -49,7 +50,7 @@ test('使用指南十一个栏目、正文搜索、安全提示、相关主题�
   await search.fill('不存在的帮助词条')
   await expect(dialog.getByRole('heading', { name: '没有找到相关内容' })).toBeVisible()
   await dialog.getByRole('button', { name: '浏览全部栏目' }).click()
-  await expect(nav.getByRole('button')).toHaveCount(11)
+  await expect(nav.getByRole('button')).toHaveCount(12)
   await page.keyboard.press('Escape')
   await expect(dialog).toHaveCount(0)
   await expect(open).toBeFocused()
@@ -67,7 +68,7 @@ test('三组配图加载完整且有图注/替代文本，同步状态图准确�
   await expect(overview).toHaveJSProperty('naturalWidth', 1440)
   await expect(
     help.getByText(
-      '脑图列表，以及导入、备份、回收站、快捷键、使用指南等入口；登录后还会出现「Agent 连接」。',
+      '脑图列表，以及导入、备份、回收站、快捷键、使用指南等入口；登录后还会出现「外部 Agent」。',
     ),
   ).toBeVisible()
   await expect(help.getByRole('link', { name: '查看原图' })).toHaveAttribute('target', '_blank')
@@ -180,7 +181,7 @@ test('窄屏帮助独立滚动，弹窗操作保留画布的内容、选择和�
   await page.screenshot({ path: testInfo.outputPath('使用指南-窄屏.png') })
 })
 
-test('帮助文档覆盖连线、概括和外部 Agent 连接', async ({ page }) => {
+test('帮助文档覆盖连线、概括和外部 Agent', async ({ page }) => {
   await page.goto('/')
   await page.getByRole('button', { name: '使用指南', exact: true }).click()
   const help = page.getByRole('dialog'),
@@ -191,7 +192,7 @@ test('帮助文档覆盖连线、概括和外部 Agent 连接', async ({ page })
   await expect(
     help.getByRole('complementary', { name: '连线不包含在当前 JSON 导出中' }),
   ).toContainText('不保留跨节点连线')
-  await nav.getByRole('button', { name: /^外部 Agent 连接/ }).click()
+  await nav.getByRole('button', { name: /^外部 Agent/ }).click()
   await expect(
     help.getByRole('heading', { name: '创建连接与一次性凭据', exact: true }),
   ).toBeVisible()
@@ -217,7 +218,7 @@ test('帮助文档覆盖连线、概括和外部 Agent 连接', async ({ page })
   )
   await help.getByRole('searchbox', { name: '搜索帮助文章' }).fill('MINDME_AGENT_TOKEN')
   await expect(nav.getByRole('button')).toHaveCount(1)
-  await expect(nav.getByRole('button', { name: /^外部 Agent 连接/ })).toBeVisible()
+  await expect(nav.getByRole('button', { name: /^外部 Agent/ })).toBeVisible()
 })
 
 test('使用指南可打开并复制 MCP 客户端配置指南', async ({ page, context, browserName }) => {
@@ -229,7 +230,7 @@ test('使用指南可打开并复制 MCP 客户端配置指南', async ({ page, 
   const help = page.getByRole('dialog')
   await help
     .getByRole('navigation', { name: '帮助栏目' })
-    .getByRole('button', { name: /^外部 Agent 连接/ })
+    .getByRole('button', { name: /^外部 Agent/ })
     .click()
   await expect(
     help.getByRole('button', { name: '查看 Mindme MCP 客户端配置指南', exact: true }),

@@ -27,6 +27,8 @@ import { PasskeyService } from './passkeys'
 import { PersonalSpace } from './space'
 import { AgentService } from './agent/service'
 import { AgentHttp } from './agent/routes'
+import { AiService } from './ai/service'
+import { AiHttp } from './ai/routes'
 import { APP_VERSION } from '../src/version'
 function cookieHeaders(cookies: string[]) {
   const headers = new Headers()
@@ -52,6 +54,12 @@ export function createMindmeServer(
     passkeys = new PasskeyService(database, config.origin),
     agent = new AgentService(database, { enabled: config.agentReadonly, space }),
     agentHttp = new AgentHttp(agent),
+    ai = new AiService(database, {
+      development: config.development,
+      encryptionKey: config.aiEncryptionKey,
+      space,
+    }),
+    aiHttp = new AiHttp(ai),
     sockets = new Map<WebSocket, Session>()
   const ws = new WebSocketServer({ noServer: true, maxPayload: 4096 })
   let closing = false
@@ -128,6 +136,7 @@ export function createMindmeServer(
             nodeStyleFields: true,
             agentReadonly: config.agentReadonly,
             mapGroups: true,
+            builtinAgent: ai.configured,
           },
           backend: 'node-sqlite',
           migrationReady: migrationReady(),
@@ -171,6 +180,7 @@ export function createMindmeServer(
         subject: valid ? session!.sub : undefined,
         csrf: valid ? session!.csrf : undefined,
         agentReadonly: config.agentReadonly,
+        aiConfigured: ai.configured,
         devLogin: config.authMode === 'google' && devAllowed(request, config),
         serverTime: Date.now(),
       })
@@ -331,6 +341,7 @@ export function createMindmeServer(
         return json({ error: '本部署没有补充 MCP 配置指南' }, 404)
       }
     }
+    if (pathname.startsWith('/api/ai/')) return aiHttp.user(request)
     if (config.agentReadonly && pathname.startsWith('/api/agent/'))
       return agentHttp.user(request, session)
     if (pathname === '/auth/logout' && request.method === 'POST') {
@@ -385,14 +396,14 @@ export function createMindmeServer(
     }
     return json({ error: '接口不存在' }, 404)
   }
-  async function requestFromNode(incoming: IncomingMessage) {
+  async function requestFromNode(incoming: IncomingMessage, signal?: AbortSignal) {
     const url = new URL(incoming.url ?? '/', config.origin)
     if (url.origin !== config.origin) throw new Error('请求路径不合法')
     const headers = new Headers()
     for (const [key, value] of Object.entries(incoming.headers))
       if (value !== undefined) headers.set(key, Array.isArray(value) ? value.join(', ') : value)
     const method = incoming.method ?? 'GET'
-    if (['GET', 'HEAD'].includes(method)) return new Request(url, { method, headers })
+    if (['GET', 'HEAD'].includes(method)) return new Request(url, { method, headers, signal })
     const max = url.pathname.startsWith('/auth/') ? 16000 : LIMITS.requestBytes
     if (Number(headers.get('content-length')) > max) {
       incoming.resume()
@@ -406,7 +417,7 @@ export function createMindmeServer(
       if (length > max) throw new RangeError('请求超过容量上限')
       parts.push(chunk)
     }
-    return new Request(url, { method, headers, body: Buffer.concat(parts) })
+    return new Request(url, { method, headers, body: Buffer.concat(parts), signal })
   }
   async function send(response: Response, outgoing: ServerResponse, head: boolean) {
     const secured = secureResponse(response)
@@ -414,12 +425,56 @@ export function createMindmeServer(
       cookies = secured.headers.getSetCookie?.()
     if (cookies?.length) headers['set-cookie'] = cookies
     outgoing.writeHead(secured.status, headers)
-    if (head) outgoing.end()
-    else outgoing.end(Buffer.from(await secured.arrayBuffer()))
+    if (head || !secured.body) {
+      outgoing.end()
+      return
+    }
+    // 逐块转发响应体，SSE 才能真正流式到达浏览器；客户端断开时取消读取以触发上游 abort。
+    const reader = secured.body.getReader()
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (outgoing.destroyed) {
+          await reader.cancel().catch(() => undefined)
+          return
+        }
+        if (!outgoing.write(Buffer.from(value))) {
+          await new Promise<void>((resolve) => {
+            const cleanup = () => {
+              outgoing.off('drain', onDrain)
+              outgoing.off('close', onClose)
+            }
+            const onDrain = () => {
+              cleanup()
+              resolve()
+            }
+            const onClose = () => {
+              cleanup()
+              resolve()
+            }
+            outgoing.once('drain', onDrain)
+            outgoing.once('close', onClose)
+          })
+        }
+      }
+      outgoing.end()
+    } catch {
+      try {
+        await reader.cancel()
+      } catch {
+        // 读取已经结束或已取消。
+      }
+      if (!outgoing.destroyed) outgoing.end()
+    }
   }
   const http = createServer(async (incoming, outgoing) => {
+    const abort = new AbortController()
+    outgoing.once('close', () => {
+      if (!outgoing.writableFinished) abort.abort()
+    })
     try {
-      const request = await requestFromNode(incoming)
+      const request = await requestFromNode(incoming, abort.signal)
       await send(await route(request), outgoing, incoming.method === 'HEAD')
     } catch (error) {
       console.error(

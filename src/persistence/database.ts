@@ -22,6 +22,103 @@ const STORES = [
   'metadata',
   'quarantine',
 ] as const
+const AI_STORES = ['aiConversations', 'aiMeta'] as const
+
+function openDatabase(
+  name: string,
+  version: number | undefined,
+  stores: readonly string[],
+): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const request = version === undefined ? indexedDB.open(name) : indexedDB.open(name, version)
+    request.onupgradeneeded = () => {
+      for (const store of stores)
+        if (!request.result.objectStoreNames.contains(store))
+          request.result.createObjectStore(store)
+    }
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(request.error ?? new Error('无法打开本地数据库'))
+    request.onblocked = () => reject(new Error('数据库升级被其他标签页阻塞，请关闭旧页面后重试'))
+  })
+}
+
+/** AI 对话用独立 IndexedDB；主数据库保持 v1，旧版回滚后仍能打开脑图与草稿。 */
+class AiLocalDatabase {
+  private constructor(private db: IDBDatabase) {}
+
+  static async open(name: string): Promise<AiLocalDatabase> {
+    return new AiLocalDatabase(await openDatabase(name, 1, AI_STORES))
+  }
+
+  close() {
+    this.db.close()
+  }
+
+  listAiConversations<T = unknown>(): Promise<T[]> {
+    return new Promise((resolve, reject) => {
+      const tx = this.db.transaction('aiConversations', 'readonly')
+      const request = tx.objectStore('aiConversations').getAll()
+      request.onsuccess = () => resolve(request.result as T[])
+      request.onerror = () => reject(request.error ?? new Error('读取本地对话失败'))
+    })
+  }
+
+  replaceAiConversations(conversations: { id: string }[]): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const tx = this.db.transaction('aiConversations', 'readwrite')
+      const store = tx.objectStore('aiConversations')
+      store.clear()
+      for (const conversation of conversations) store.put(conversation, conversation.id)
+      tx.oncomplete = () => resolve()
+      tx.onabort = () => reject(tx.error ?? new Error('保存本地对话失败'))
+      tx.onerror = () => {
+        /* wait for abort */
+      }
+    })
+  }
+
+  getAiMeta(key: string): Promise<unknown> {
+    return new Promise((resolve, reject) => {
+      const tx = this.db.transaction('aiMeta', 'readonly')
+      const request = tx.objectStore('aiMeta').get(key)
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error ?? new Error('读取本地对话同步状态失败'))
+    })
+  }
+
+  setAiMeta(key: string, value: unknown): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const tx = this.db.transaction('aiMeta', 'readwrite')
+      tx.objectStore('aiMeta').put(value, key)
+      tx.oncomplete = () => resolve()
+      tx.onabort = () => reject(tx.error ?? new Error('保存本地对话同步状态失败'))
+    })
+  }
+}
+
+/** 从本分支曾用过的 v2 主数据库一次性迁移 AI 对话（发布后的正常用户不会走这段）。 */
+async function migrateLegacyAiDatabase(main: IDBDatabase, ai: AiLocalDatabase): Promise<void> {
+  if (!main.objectStoreNames.contains('aiConversations')) return
+  if ((await ai.listAiConversations()).length) return
+  const legacy = await new Promise<unknown[]>((resolve, reject) => {
+    const tx = main.transaction('aiConversations', 'readonly')
+    const request = tx.objectStore('aiConversations').getAll()
+    request.onsuccess = () => resolve(request.result as unknown[])
+    request.onerror = () => reject(request.error ?? new Error('读取旧 AI 对话失败'))
+  })
+  if (legacy.length) await ai.replaceAiConversations(legacy as { id: string }[])
+  if (main.objectStoreNames.contains('aiMeta')) {
+    const legacyRev = await new Promise<unknown>((resolve, reject) => {
+      const tx = main.transaction('aiMeta', 'readonly')
+      const request = tx.objectStore('aiMeta').get('lastSyncRev')
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error ?? new Error('读取旧 AI 同步状态失败'))
+    })
+    if (typeof legacyRev === 'number' && (await ai.getAiMeta('lastSyncRev')) === undefined)
+      await ai.setAiMeta('lastSyncRev', legacyRev)
+  }
+}
+
 export interface SaveOptions {
   // 应用层已完成校验并通过 diff 得到变更时，可跳过全量扫描与重复校验。
   changes?: Change[]
@@ -32,26 +129,34 @@ export class LocalDatabase {
   private lastSaved: LocalSnapshot | null = null
   private lastServerSpace: Space | undefined
   private fullSync = true
-  private constructor(private db: IDBDatabase) {}
-  static open(name = 'mindme.v1'): Promise<LocalDatabase> {
-    return new Promise((resolve, reject) => {
-      const request = indexedDB.open(name, DB_VERSION)
-      request.onupgradeneeded = () => {
-        for (const name of STORES)
-          if (!request.result.objectStoreNames.contains(name))
-            request.result.createObjectStore(name)
-      }
-      request.onsuccess = () => {
-        const database = new LocalDatabase(request.result)
-        request.result.onversionchange = () => database.close()
-        resolve(database)
-      }
-      request.onerror = () => reject(request.error ?? new Error('无法打开本地数据库'))
-      request.onblocked = () => reject(new Error('数据库升级被其他标签页阻塞，请关闭旧页面后重试'))
-    })
+  private constructor(
+    private db: IDBDatabase,
+    private ai: AiLocalDatabase,
+  ) {}
+  static async open(name = 'mindme.v1'): Promise<LocalDatabase> {
+    let main: IDBDatabase
+    try {
+      main = await openDatabase(name, DB_VERSION, STORES)
+    } catch (error) {
+      // 仅兼容本分支曾产生的 v2 主数据库；正常发布的数据库始终是 v1。
+      if (!error || (error as { name?: string }).name !== 'VersionError') throw error
+      main = await openDatabase(name, undefined, STORES)
+    }
+    let ai: AiLocalDatabase
+    try {
+      ai = await AiLocalDatabase.open(`${name}.ai`)
+      await migrateLegacyAiDatabase(main, ai)
+    } catch (error) {
+      main.close()
+      throw error
+    }
+    const database = new LocalDatabase(main, ai)
+    main.onversionchange = () => database.close()
+    return database
   }
   close() {
     this.db.close()
+    this.ai.close()
   }
   async load(): Promise<LocalSnapshot | null> {
     const { generation, value } = await new Promise<{
@@ -330,6 +435,19 @@ export class LocalDatabase {
         )
       }
     })
+  }
+
+  listAiConversations<T = unknown>(): Promise<T[]> {
+    return this.ai.listAiConversations<T>()
+  }
+  replaceAiConversations(conversations: { id: string }[]): Promise<void> {
+    return this.ai.replaceAiConversations(conversations)
+  }
+  getAiMeta(key: string): Promise<unknown> {
+    return this.ai.getAiMeta(key)
+  }
+  setAiMeta(key: string, value: unknown): Promise<void> {
+    return this.ai.setAiMeta(key, value)
   }
 }
 export function validateSnapshot(value: LocalSnapshot) {

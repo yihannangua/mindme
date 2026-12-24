@@ -6,9 +6,12 @@ import {
   copyBranches,
   exportBackup,
   importBackup,
+  importBackupAiConversations,
   importDrafts,
   parseBackup,
+  type ImportedBackupMap,
 } from '../../src/importers/backup'
+import type { AiConversationView } from '../../shared/ai'
 import { children, makeNode } from '../../src/domain/model'
 import { addMapGroup, moveMapToGroup } from '../../src/domain/map-groups'
 import { clone, LIMITS } from '../../src/domain/types'
@@ -142,5 +145,128 @@ describe('导入与备份原子边界', () => {
     const bad = exportBackup(seed(), 1000)
     Object.values(bad.maps[0].nodes)[0].markers.flag = 'invalid'
     expect(() => parseBackup(JSON.stringify(bad))).toThrow('标记')
+  })
+})
+
+describe('AI 对话的备份/迁移可选字段', () => {
+  const sample = (mapId: string, nodeId: string): AiConversationView => ({
+    id: 'conv-backup',
+    title: '备份对话',
+    mapId,
+    mode: 'map',
+    draft: {
+      mapId,
+      primaryNodeIds: [nodeId],
+      includeAncestors: false,
+      extraNodeIds: [],
+      includeWholeMap: false,
+    },
+    messages: [
+      { id: 'msg-user', role: 'user', content: '昨天的预算', status: 'complete', createdAt: 10 },
+      {
+        id: 'msg-assistant',
+        role: 'assistant',
+        content: '好的。',
+        status: 'complete',
+        createdAt: 11,
+        summaryOf: ['msg-user'],
+        proposals: [
+          {
+            id: 'prop-backup',
+            mapId,
+            mapTitle: '测试脑图',
+            summary: '改文字',
+            ops: [],
+            status: 'pending',
+            createdAt: 12,
+            expiresAt: 13,
+            decidedAt: null,
+            appliedRevision: null,
+            conflictReason: null,
+            affectedNodes: 1,
+            kinds: ['text'],
+            version: 1,
+          },
+        ],
+      },
+    ],
+    createdAt: 100,
+    updatedAt: 200,
+    archivedAt: null,
+    deletedAt: null,
+    rev: 4,
+  })
+
+  it('旧备份没有 aiConversations 字段照常解析；带对话时可选导出、单图过滤', () => {
+    const source = seed()
+    const map = first(source)
+    const node = Object.keys(map.nodes)[1] ?? map.rootId
+    const conversation = sample(map.id, node)
+    const old = exportBackup(source, 9000)
+    expect(old.aiConversations).toBeUndefined()
+    expect(parseBackup(JSON.stringify(old)).aiConversations).toBeUndefined()
+
+    const backup = parseBackup(
+      JSON.stringify(exportBackup(source, 9000, undefined, [conversation])),
+    )
+    expect(backup.aiConversations).toEqual([conversation])
+    expect(exportBackup(source, 9000, map.id, [conversation]).aiConversations).toEqual([
+      conversation,
+    ])
+    expect(
+      exportBackup(source, 9000, 'another-map', [conversation]).aiConversations,
+    ).toBeUndefined()
+  })
+
+  it('导入生成新副本并重映射 mapId / 节点 id / 消息 id / summaryOf / proposal.mapId', () => {
+    const source = seed()
+    const map = first(source)
+    const node = Object.keys(map.nodes)[1] ?? map.rootId
+    const conversation = sample(map.id, node)
+    const backup = parseBackup(
+      JSON.stringify(exportBackup(source, 9000, undefined, [conversation])),
+    )
+    const importedMaps = new Map<string, ImportedBackupMap>()
+    const restored = importBackup(source, backup, ctx(), (mapping) =>
+      importedMaps.set(mapping.sourceMapId, mapping),
+    )
+    const newMapId = Object.keys(restored.maps).find((id) => id !== map.id)!
+    const mapping = importedMaps.get(map.id)!
+    const [copy] = importBackupAiConversations(
+      backup,
+      importedMaps,
+      ctx(),
+      new Set(['conv-backup']),
+    )
+    expect(copy).toBeTruthy()
+    expect(copy.id).not.toBe(conversation.id)
+    expect(copy.mapId).toBe(newMapId)
+    expect(copy.rev).toBe(0)
+    expect(copy.updatedAt).toBe(1000)
+    expect(copy.draft?.mapId).toBe(newMapId)
+    expect(copy.draft?.primaryNodeIds).toEqual([mapping.nodeIds.get(node)!])
+    expect(copy.messages[0].id).not.toBe('msg-user')
+    expect(copy.messages[1].id).not.toBe('msg-assistant')
+    expect(copy.messages[1].summaryOf).toEqual([copy.messages[0].id])
+    expect(copy.messages[1].proposals?.[0].mapId).toBe(newMapId)
+  })
+
+  it('拒绝悬空脑图、重复消息、无效摘要引用与已删除对话', () => {
+    const source = seed()
+    const map = first(source)
+    const conversation = sample(map.id, map.rootId)
+    const base = parseBackup(JSON.stringify(exportBackup(source, 9000, undefined, [conversation])))
+    const badMap = clone(base)
+    badMap.aiConversations![0].mapId = 'no-such-map'
+    expect(() => parseBackup(JSON.stringify(badMap))).toThrow('AI 对话')
+    const badMsg = clone(base)
+    badMsg.aiConversations![0].messages[1].id = 'msg-user'
+    expect(() => parseBackup(JSON.stringify(badMsg))).toThrow('消息标识')
+    const badSummary = clone(base)
+    badSummary.aiConversations![0].messages[1].summaryOf = ['missing']
+    expect(() => parseBackup(JSON.stringify(badSummary))).toThrow('摘要引用')
+    const deleted = clone(base)
+    deleted.aiConversations![0].deletedAt = 1
+    expect(() => parseBackup(JSON.stringify(deleted))).toThrow('已删除')
   })
 })

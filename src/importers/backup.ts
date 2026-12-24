@@ -14,6 +14,7 @@ import {
   type TabState,
 } from '../domain/types'
 import type { ImportDraft, ImportResult } from './outline'
+import type { AiContextSelection, AiConversationView } from '../../shared/ai'
 export const BRANCHES_MIME = 'application/x-mindme-branches+json'
 export interface Backup {
   format: 'mindme'
@@ -22,8 +23,15 @@ export interface Backup {
   maps: MapContent[]
   tabs: TabState[]
   mapGroups?: MapGroups
+  /** 可选：AI 对话（含消息）。旧版没有此字段的备份仍可解析。 */
+  aiConversations?: AiConversationView[]
 }
-export function exportBackup(space: Space, now: number, mapId?: string): Backup {
+export function exportBackup(
+  space: Space,
+  now: number,
+  mapId?: string,
+  aiConversations: AiConversationView[] = [],
+): Backup {
   const maps = Object.values(space.maps)
     .filter((map) => map.deletedAt === null && (!mapId || map.id === mapId))
     .map(({ id, title, rootId, nodes, deletedAt }) =>
@@ -38,6 +46,11 @@ export function exportBackup(space: Space, now: number, mapId?: string): Backup 
         ),
       }
     : undefined
+  const conversations = aiConversations
+    .filter(
+      (conversation) => conversation.deletedAt === null && (!mapId || conversation.mapId === mapId),
+    )
+    .map(clone)
   return {
     format: 'mindme',
     schemaVersion: 1,
@@ -48,6 +61,7 @@ export function exportBackup(space: Space, now: number, mapId?: string): Backup 
       .sort((a, b) => a.order - b.order)
       .map(clone),
     ...(mapGroups ? { mapGroups } : {}),
+    ...(conversations.length ? { aiConversations: conversations } : {}),
   }
 }
 export function parseBackup(text: string): Backup {
@@ -91,9 +105,145 @@ export function parseBackup(text: string): Backup {
     const mapsById = Object.fromEntries(value.maps.map((map) => [map.id, map]))
     validateMapGroups(value.mapGroups, mapsById)
   }
+  validateBackupAiConversations(value.aiConversations, ids)
   return value
 }
-export function importBackup(space: Space, backup: Backup, ctx: Context): Space {
+
+const AI_BACKUP_LIMITS = { conversations: 1000, messages: 2000, contentChars: 500000 }
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** 备份内的 AI 对话是可选字段：旧备份没有此字段照常可用。 */
+function validateBackupAiConversations(value: unknown, mapIds: Set<string>): void {
+  if (value === undefined) return
+  assert(Array.isArray(value), '备份 AI 对话格式损坏')
+  assert(
+    value.length <= AI_BACKUP_LIMITS.conversations,
+    `备份 AI 对话超过 ${AI_BACKUP_LIMITS.conversations} 条`,
+  )
+  const conversationIds = new Set<string>()
+  const allMessageIds = new Set<string>()
+  for (const rawConversation of value) {
+    assert(isRecord(rawConversation), '备份 AI 对话格式损坏')
+    const conversation = rawConversation
+    assert(
+      typeof conversation.id === 'string' &&
+        conversation.id.length > 0 &&
+        conversation.id.length <= 200 &&
+        !conversationIds.has(conversation.id),
+      '备份 AI 对话标识不合法或重复',
+    )
+    conversationIds.add(conversation.id)
+    assert(
+      typeof conversation.title === 'string' &&
+        conversation.title.trim().length > 0 &&
+        conversation.title.length <= 200,
+      '备份 AI 对话标题不合法',
+    )
+    assert(
+      conversation.mapId === null ||
+        (typeof conversation.mapId === 'string' && mapIds.has(conversation.mapId)),
+      '备份 AI 对话关联了不存在的脑图',
+    )
+    assert(
+      conversation.mode === 'map' || conversation.mode === 'independent',
+      '备份 AI 对话模式不合法',
+    )
+    assert(
+      Number.isFinite(conversation.createdAt) && Number.isFinite(conversation.updatedAt),
+      '备份 AI 对话时间不合法',
+    )
+    assert(
+      conversation.archivedAt === undefined ||
+        conversation.archivedAt === null ||
+        Number.isFinite(conversation.archivedAt),
+      '备份 AI 对话归档时间不合法',
+    )
+    assert(
+      conversation.deletedAt === undefined || conversation.deletedAt === null,
+      '备份不应包含已删除的 AI 对话',
+    )
+    assert(
+      conversation.draft === null ||
+        conversation.draft === undefined ||
+        isRecord(conversation.draft),
+      '备份 AI 对话上下文选择不合法',
+    )
+    if (isRecord(conversation.draft)) {
+      const draft = conversation.draft as unknown as AiContextSelection
+      assert(
+        typeof draft.mapId === 'string' &&
+          mapIds.has(draft.mapId) &&
+          Array.isArray(draft.primaryNodeIds) &&
+          draft.primaryNodeIds.every((id) => typeof id === 'string') &&
+          Array.isArray(draft.extraNodeIds) &&
+          draft.extraNodeIds.every((id) => typeof id === 'string') &&
+          typeof draft.includeAncestors === 'boolean' &&
+          typeof draft.includeWholeMap === 'boolean',
+        '备份 AI 对话上下文选择不合法',
+      )
+    }
+    assert(
+      Array.isArray(conversation.messages) &&
+        conversation.messages.length <= AI_BACKUP_LIMITS.messages,
+      '备份 AI 对话消息数量不合法',
+    )
+    const messageIds = new Set<string>()
+    for (const rawMessage of conversation.messages as unknown[]) {
+      assert(isRecord(rawMessage), '备份 AI 对话消息格式损坏')
+      const message = rawMessage
+      assert(
+        typeof message.id === 'string' &&
+          message.id.length > 0 &&
+          message.id.length <= 200 &&
+          !messageIds.has(message.id) &&
+          !allMessageIds.has(message.id),
+        '备份 AI 对话消息标识不合法或重复',
+      )
+      messageIds.add(message.id)
+      allMessageIds.add(message.id)
+      assert(message.role === 'user' || message.role === 'assistant', '备份 AI 对话消息角色不合法')
+      assert(
+        typeof message.content === 'string' &&
+          message.content.length <= AI_BACKUP_LIMITS.contentChars,
+        '备份 AI 对话消息正文不合法',
+      )
+      assert(
+        message.status === 'streaming' ||
+          message.status === 'complete' ||
+          message.status === 'interrupted' ||
+          message.status === 'error',
+        '备份 AI 对话消息状态不合法',
+      )
+      assert(
+        message.summaryOf === undefined ||
+          (Array.isArray(message.summaryOf) &&
+            message.summaryOf.every((id) => typeof id === 'string')),
+        '备份 AI 对话摘要引用不合法',
+      )
+    }
+    for (const rawMessage of conversation.messages as { summaryOf?: string[] }[]) {
+      if (!rawMessage.summaryOf) continue
+      assert(
+        rawMessage.summaryOf.every((id) => messageIds.has(id)),
+        '备份 AI 对话摘要引用了不存在的消息',
+      )
+    }
+  }
+}
+export interface ImportedBackupMap {
+  sourceMapId: string
+  targetMapId: string
+  nodeIds: Map<string, string>
+}
+export function importBackup(
+  space: Space,
+  backup: Backup,
+  ctx: Context,
+  onMapImported?: (mapping: ImportedBackupMap) => void,
+): Space {
   const next = clone(space),
     remap = new Map<string, string>()
   for (const original of backup.maps) {
@@ -124,6 +274,7 @@ export function importBackup(space: Space, backup: Backup, ctx: Context): Space 
       historyDirtySince: ctx.now,
     }
     remap.set(original.id, id)
+    onMapImported?.({ sourceMapId: original.id, targetMapId: id, nodeIds })
   }
   let order = Math.max(-1, ...Object.values(next.tabs).map((tab) => tab.order)) + 1
   for (const tab of [...backup.tabs].sort((a, b) => a.order - b.order)) {
@@ -264,4 +415,69 @@ export function branchText(drafts: ImportDraft[]): string {
         .join('\n')
     })
     .join('\n')
+}
+
+/** 把备份中的 AI 对话恢复为新的本地副本：新对话/消息 id，并重映射 mapId 与节点 id。 */
+export function importBackupAiConversations(
+  backup: Backup,
+  importedMaps: Map<string, ImportedBackupMap>,
+  ctx: Context,
+  usedConversationIds: Set<string> = new Set(),
+): AiConversationView[] {
+  const result: AiConversationView[] = []
+  for (const conversation of backup.aiConversations ?? []) {
+    const mappedMap = conversation.mapId ? importedMaps.get(conversation.mapId) : undefined
+    if (conversation.mapId && !mappedMap) continue
+    let conversationId = ctx.id()
+    while (usedConversationIds.has(conversationId)) conversationId = ctx.id()
+    usedConversationIds.add(conversationId)
+    const messageIdMap = new Map(
+      conversation.messages.map((message) => [message.id, ctx.id()] as const),
+    )
+    const messages = conversation.messages.map((message) => {
+      const next = clone(message)
+      next.id = messageIdMap.get(message.id)!
+      if (next.status === 'streaming') next.status = 'interrupted'
+      if (next.summaryOf)
+        next.summaryOf = next.summaryOf
+          .map((id) => messageIdMap.get(id))
+          .filter((id): id is string => !!id)
+      if (next.context) {
+        const contextMapId = next.context.mapId ? importedMaps.get(next.context.mapId) : undefined
+        next.context = { ...next.context, mapId: contextMapId?.targetMapId ?? null }
+      }
+      if (next.proposals)
+        next.proposals = next.proposals.map((proposal) => {
+          const proposalMap = importedMaps.get(proposal.mapId)
+          return proposalMap ? { ...proposal, mapId: proposalMap.targetMapId } : proposal
+        })
+      return next
+    })
+    let draft: AiContextSelection | null = conversation.draft ? clone(conversation.draft) : null
+    if (draft) {
+      const draftMap = importedMaps.get(draft.mapId) ?? mappedMap
+      if (!draftMap) draft = null
+      else {
+        const remapNode = (id: string) => draftMap.nodeIds.get(id)
+        draft = {
+          ...draft,
+          mapId: draftMap.targetMapId,
+          primaryNodeIds: draft.primaryNodeIds.map(remapNode).filter((id): id is string => !!id),
+          extraNodeIds: draft.extraNodeIds.map(remapNode).filter((id): id is string => !!id),
+        }
+      }
+    }
+    result.push({
+      ...clone(conversation),
+      id: conversationId,
+      mapId: mappedMap?.targetMapId ?? null,
+      draft,
+      messages,
+      updatedAt: ctx.now,
+      archivedAt: conversation.archivedAt ?? null,
+      deletedAt: null,
+      rev: 0,
+    })
+  }
+  return result
 }

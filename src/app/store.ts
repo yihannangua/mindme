@@ -77,6 +77,9 @@ export class AppStore {
   private unpersisted = false
   private pendingTasks = 0
   getSnapshot = () => this.view
+  getAiDatabase() {
+    return this.database
+  }
   subscribe = (listener: () => void) => {
     this.listeners.add(listener)
     return () => {
