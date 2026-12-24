@@ -23,7 +23,7 @@ function render(enabled: boolean) {
 describe('AgentConnections', () => {
   it('未启用时仍展示入口说明和服务器开启步骤', () => {
     const html = render(false)
-    expect(html).toContain('外部 Agent（未启用）')
+    expect(html).toContain('MCP 连接（未启用）')
     expect(html).toContain('AGENT_READONLY=false')
     expect(html).toContain('重新创建应用容器')
     expect(html).not.toContain('创建连接')
@@ -31,9 +31,9 @@ describe('AgentConnections', () => {
 
   it('启用时展示创建连接界面', () => {
     const html = render(true)
-    expect(html).toContain('外部 Agent')
+    expect(html).toContain('MCP 连接')
     expect(html).toContain('创建连接')
-    expect(html).not.toContain('外部 Agent（未启用）')
+    expect(html).not.toContain('MCP 连接（未启用）')
     expect(html).toContain('写入操作授权')
     for (const label of ['修改文字', '新增节点', '删除节点', '移动节点', '添加图标']) {
       expect(html).toContain(label)

@@ -1,4 +1,4 @@
-/** 内置 Agent 回答完成的轻提示音：Web Audio 实时合成，无外部音频文件。 */
+/** AI 助手回答完成的轻提示音：Web Audio 实时合成，无外部音频文件。 */
 
 let sharedAudioContext: AudioContext | null = null
 

@@ -134,7 +134,7 @@ function seedSpace(app: ReturnType<typeof createMindmeServer>) {
   return { mapId: map.id, rootId: map.rootId, childId: child.id }
 }
 
-describe('外部 Agent 确认后写入提案', () => {
+describe('MCP 连接确认后写入提案', () => {
   it('没有写入权限的连接不能提交提案', async () => {
     const { maps, connect, propose } = await fixture()
     const created = await connect({ mapIds: [maps.mapId] })

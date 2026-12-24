@@ -464,7 +464,7 @@ function AiReasoning({ text, streaming }: { text: string; streaming: boolean }) 
 }
 
 /**
- * 内置 Agent 面板：流式问答与受控写入提案。对话只保存在当前页面的 React 内存中，刷新即丢失；
+ * AI 助手面板：流式问答与受控写入提案。对话只保存在当前页面的 React 内存中，刷新即丢失；
  * 写入需经五类三档授权，提案应用与冲突/历史快照由服务端强制校验。
  */
 export function AiPanel({
@@ -1543,11 +1543,11 @@ export function AiPanel({
       return
     }
     if (!authenticated) {
-      setError('请先登录并使用同步服务器，再使用内置 Agent。')
+      setError('请先登录并使用同步服务器，再使用AI 助手。')
       return
     }
     if (!settings?.configured) {
-      setError(settings?.unavailableReason ?? '服务器未配置内置 Agent 加密密钥，暂不可用。')
+      setError(settings?.unavailableReason ?? '服务器未配置AI 助手加密密钥，暂不可用。')
       return
     }
     if (!provider) {
@@ -1755,7 +1755,7 @@ export function AiPanel({
       } else if (caught instanceof Error) {
         setError(caught.message)
       } else {
-        setError('内置 Agent 请求失败，请稍后重试。')
+        setError('AI 助手请求失败，请稍后重试。')
       }
       if (appended) {
         // 还没收到任何文本就失败：撤回占位消息并把用户输入还回去，便于重试。
@@ -1870,7 +1870,7 @@ export function AiPanel({
       className={`ai-panel ${open ? '' : 'hidden'} ${
         conversationListOpen ? 'ai-manager-open' : ''
       }`}
-      aria-label="内置 Agent 面板"
+      aria-label="AI 助手面板"
       aria-hidden={!open}
       style={{ width: `${panelWidth}px` }}
     >
@@ -1878,7 +1878,7 @@ export function AiPanel({
         className="ai-panel-resizer"
         role="separator"
         aria-orientation="vertical"
-        aria-label="调整内置 Agent 面板宽度"
+        aria-label="调整AI 助手面板宽度"
         aria-valuemin={AI_PANEL_MIN_WIDTH}
         aria-valuemax={AI_PANEL_MAX_WIDTH}
         aria-valuenow={Math.round(panelWidth)}
@@ -1905,9 +1905,9 @@ export function AiPanel({
       />
       <header className="ai-panel-head">
         <div>
-          <h2>Mindme Agent</h2>
+          <h2>AI 助手</h2>
         </div>
-        <button aria-label="关闭内置 Agent 面板" onClick={onClose}>
+        <button aria-label="关闭AI 助手面板" onClick={onClose}>
           ×
         </button>
       </header>
@@ -2268,7 +2268,7 @@ export function AiPanel({
         >
           {!authenticated && (
             <p className="ai-warning" role="note">
-              内置 Agent 需要登录并通过本机服务端代理调用模型。请先登录并与云端同步。
+              AI 助手需要登录并通过本机服务端代理调用模型。请先登录并与云端同步。
             </p>
           )}
           {authenticated && settingsError && (
@@ -2278,7 +2278,7 @@ export function AiPanel({
           )}
           {authenticated && settings && !settings.configured && (
             <div className="ai-warning" role="alert">
-              <b>内置 Agent 暂不可用</b>
+              <b>AI 助手暂不可用</b>
               <p>{settings.unavailableReason}</p>
               <p className="small">
                 在服务器私有环境文件配置 MINDME_AI_ENCRYPTION_KEY（32 字节
@@ -2564,7 +2564,7 @@ export function AiPanel({
               </div>
 
               <div className="ai-conversation">
-                <ol className="ai-messages" aria-label="内置 Agent 对话消息">
+                <ol className="ai-messages" aria-label="AI 助手对话消息">
                   {messages.length === 0 && (
                     <li className="ai-empty muted small">在下方输入问题开始对话。</li>
                   )}
@@ -2795,7 +2795,7 @@ export function AiPanel({
               </p>
             )}
             <textarea
-              aria-label="向内置 Agent 提问"
+              aria-label="向AI 助手提问"
               placeholder="输入问题…"
               value={input}
               disabled={streaming}

@@ -2526,7 +2526,7 @@ button.primary:hover {
   }
 }
 
-/* 外部 Agent管理 */
+/* MCP 连接管理 */
 .agent-enable-steps {
   margin: 8px 0 12px;
   padding-left: 20px;
@@ -2729,7 +2729,7 @@ button.primary:hover {
   font-size: 12px;
 }
 
-/* ===== 内置 Agent：右侧挤出式布局，不再 fixed 遮挡主界面与右侧边栏 ===== */
+/* ===== AI 助手：右侧挤出式布局，不再 fixed 遮挡主界面与右侧边栏 ===== */
 .agent-shell {
   flex: 1;
   min-width: 0;
@@ -3137,7 +3137,7 @@ button.primary:hover {
   font-size: 12px;
 }
 
-/* 内置 Agent：可拖动宽度、底部模型选择弹层与 Markdown 渲染 */
+/* AI 助手：可拖动宽度、底部模型选择弹层与 Markdown 渲染 */
 .ai-panel-resizer {
   position: absolute;
   left: 0;
@@ -3416,7 +3416,7 @@ button.primary:hover {
   color: #8093a0;
 }
 
-/* 内置 Agent 上传附件 */
+/* AI 助手上传附件 */
 .ai-file-input {
   display: none;
 }
@@ -3483,7 +3483,7 @@ button.primary:hover {
   overflow-wrap: anywhere;
 }
 
-/* 内置 Agent：顶部上下文信息条（滚动时贴顶并收起） */
+/* AI 助手：顶部上下文信息条（滚动时贴顶并收起） */
 .ai-context-dock {
   position: sticky;
   top: -12px;
@@ -3535,7 +3535,7 @@ button.primary:hover {
   margin-bottom: 2px;
 }
 
-/* 内置 Agent：内存多对话与历史对话列表 */
+/* AI 助手：内存多对话与历史对话列表 */
 .ai-conversation-current {
   display: flex;
   align-items: center;
@@ -3614,7 +3614,7 @@ button.primary:hover {
   white-space: nowrap;
 }
 
-/* 内置 Agent：M2 写入提案卡片与写授权设置 */
+/* AI 助手：M2 写入提案卡片与写授权设置 */
 .ai-proposals {
   display: flex;
   flex-direction: column;
@@ -3746,7 +3746,7 @@ button.primary:hover {
   flex: 1 1 150px;
 }
 
-/* 内置 Agent：固定对话栏（新对话 / 历史切换不随消息滚动） */
+/* AI 助手：固定对话栏（新对话 / 历史切换不随消息滚动） */
 .ai-conversation-bar {
   flex: 0 0 auto;
   position: relative;
@@ -3772,7 +3772,7 @@ button.primary:hover {
   max-height: min(50vh, 320px);
 }
 
-/* 内置 Agent：当前对话上下文依据节点的非持久化机器人头像标记 */
+/* AI 助手：当前对话上下文依据节点的非持久化机器人头像标记 */
 .node-ai-anchor-bg {
   fill: #2f6f8f;
   stroke: #fff;
@@ -3784,7 +3784,7 @@ button.primary:hover {
   user-select: none;
 }
 
-/* 内置 Agent：可折叠的模型思考过程与实时耗时/估算 token */
+/* AI 助手：可折叠的模型思考过程与实时耗时/估算 token */
 .ai-reasoning {
   margin: 6px 0 8px;
   border: 1px solid rgba(47, 111, 143, 0.18);
@@ -3815,7 +3815,7 @@ button.primary:hover {
   font-variant-numeric: tabular-nums;
 }
 
-/* 内置 Agent：不在底部时的悬浮「回到底部」按钮（在滚动区底部中央、模型选择框上方） */
+/* AI 助手：不在底部时的悬浮「回到底部」按钮（在滚动区底部中央、模型选择框上方） */
 .ai-scroll-area {
   position: relative;
   flex: 1 1 auto;
@@ -3855,7 +3855,7 @@ button.primary:hover {
   outline-offset: 2px;
 }
 
-/* 内置 Agent：纯图标复制按钮。提问 hover 才出现；回答在整条消息底部常显。 */
+/* AI 助手：纯图标复制按钮。提问 hover 才出现；回答在整条消息底部常显。 */
 .ai-message-actions {
   display: flex;
   align-items: center;

@@ -1201,16 +1201,16 @@ export default function App() {
               </button>
               <button
                 aria-pressed={aiOpen}
-                title="基于当前选中节点及其子树与内置 Agent 对话"
+                title="基于当前选中节点及其子树与AI 助手对话"
                 onClick={openAiForSelection}
               >
                 <Bot size={14} />
-                内置 Agent
+                AI 助手
               </button>
               {session?.authenticated && (
                 <button onClick={() => openDialog('agent')}>
                   <Bot size={14} />
-                  外部 Agent{!session.agentReadonly && '（未启用）'}
+                  MCP 连接{!session.agentReadonly && '（未启用）'}
                 </button>
               )}
               {!!state.snapshot.drafts.length && (
@@ -1393,7 +1393,7 @@ export default function App() {
               <div className="toolbar-right">
                 <button
                   aria-pressed={aiOpen}
-                  title="基于当前选中节点及其子树与内置 Agent 对话（只读问答）"
+                  title="基于当前选中节点及其子树与AI 助手对话（只读问答）"
                   onClick={openAiForSelection}
                 >
                   <Bot size={13} />
@@ -2221,10 +2221,10 @@ export default function App() {
             )}
           </div>
           <section className="update-settings" aria-labelledby="ai-settings-title">
-            <h3 id="ai-settings-title">内置 Agent 模型</h3>
+            <h3 id="ai-settings-title">AI 助手模型</h3>
             <p className="muted small">
               在服务器端加密保存模型 API 密钥，接口只返回尾号提示，不回显完整密钥。
-              {session?.aiConfigured === false && ' 当前服务器尚未配置内置 Agent 加密密钥。'}
+              {session?.aiConfigured === false && ' 当前服务器尚未配置AI 助手加密密钥。'}
             </p>
             <button
               type="button"
@@ -2232,7 +2232,7 @@ export default function App() {
               disabled={!session?.authenticated}
               onClick={() => openDialog('ai-settings')}
             >
-              管理内置 Agent 模型设置
+              管理AI 助手模型设置
             </button>
           </section>
           <section className="update-settings" aria-labelledby="update-settings-title">

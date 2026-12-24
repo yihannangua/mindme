@@ -148,7 +148,7 @@ function seedSpace(app: ReturnType<typeof createMindmeServer>) {
   }
 }
 
-describe('外部 Agent 按操作写入策略', () => {
+describe('MCP 连接按操作写入策略', () => {
   it('新连接默认不写；旧 allowWrite 只迁移为文字/新增需确认；设置可随时编辑', async () => {
     const { connect, post, propose, request, maps } = await fixture()
     const plain = await connect()

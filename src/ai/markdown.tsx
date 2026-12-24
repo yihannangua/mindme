@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 
 /**
- * 内置 Agent 回复的轻量 Markdown 渲染器。
+ * AI 助手回复的轻量 Markdown 渲染器。
  * 只生成 React 元素，不使用 dangerouslySetInnerHTML；链接只允许 http(s)/mailto。
  * 流式输出中的未闭合代码围栏按代码块显示到末尾。
  */

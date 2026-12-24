@@ -444,7 +444,7 @@ describe('完整空间迁移、重启与恢复', () => {
     ).not.toThrow()
   })
 
-  it('外部 Agent 默认开启，只有显式 AGENT_READONLY=false 才关闭', () => {
+  it('MCP 连接默认开启，只有显式 AGENT_READONLY=false 才关闭', () => {
     const base = {
       NODE_ENV: 'development',
       PUBLIC_ORIGIN: 'http://localhost:3180',

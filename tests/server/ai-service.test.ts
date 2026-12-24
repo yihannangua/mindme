@@ -281,7 +281,7 @@ function aliasForNode(aliases: Record<string, string>, nodeId: string): string {
   return entry[0]
 }
 
-describe('内置 Agent 未配置加密密钥', () => {
+describe('AI 助手未配置加密密钥', () => {
   it('健康检查与会话标明未配置，设置页只读说明，新增连接 503', async () => {
     const { app, request, login, post } = await fixture({ encryptionKey: null })
     const health = (await (await request('/api/health')).json()) as {
@@ -319,7 +319,7 @@ describe('内置 Agent 未配置加密密钥', () => {
   })
 })
 
-describe('内置 Agent 鉴权与连接管理', () => {
+describe('AI 助手鉴权与连接管理', () => {
   it('匿名 401、缺 CSRF 403、正常会话可用', async () => {
     const { request, login } = await fixture()
     expect((await request('/api/ai/settings')).status).toBe(401)
@@ -515,7 +515,7 @@ describe('内置 Agent 鉴权与连接管理', () => {
   })
 })
 
-describe('内置 Agent 上下文预览与流式问答', () => {
+describe('AI 助手上下文预览与流式问答', () => {
   async function ready(options: Parameters<typeof startMockProvider>[0] = {}) {
     const mock = await startMockProvider(options)
     const f = await fixture()

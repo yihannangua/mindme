@@ -285,7 +285,7 @@ function toRecord(row: ProviderRow): AiProviderRecord {
   }
 }
 
-/** 内置 Agent 的模型连接与默认设置存储。只新增 ai_* 表，不改动同步或外部 Agent 的表。 */
+/** AI 助手的模型连接与默认设置存储。只新增 ai_* 表，不改动同步或MCP 连接的表。 */
 export class AiStore {
   constructor(private readonly database: AiDatabase) {
     database.transaction(() => {

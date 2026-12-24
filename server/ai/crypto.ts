@@ -17,7 +17,7 @@ export function parseAiEncryptionKey(raw: string | null | undefined): AiEncrypti
   if (!raw || !raw.trim())
     return {
       key: null,
-      error: `服务器未配置内置 Agent 加密密钥 ${AI_ENCRYPTION_ENV}，内置 Agent 不可用。`,
+      error: `服务器未配置AI 助手加密密钥 ${AI_ENCRYPTION_ENV}，AI 助手不可用。`,
     }
   const text = raw.trim()
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(text) || text.length % 4 !== 0)

@@ -154,7 +154,7 @@ function proposeNewMap(
   })
 }
 
-describe('外部 Agent 只读 MVP', () => {
+describe('MCP 连接只读 MVP', () => {
   it('创建连接必须显式选择范围并确认外发，凭据只显示一次', async () => {
     const { app, request, connect, maps } = await fixture()
     const noScope = await connect({ mapIds: [] })

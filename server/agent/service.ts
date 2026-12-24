@@ -678,8 +678,7 @@ export class AgentService {
         invalid('必须主动选择指定脑图或全部脑图')
       if (body.confirmMode !== 'direct' && body.confirmMode !== 'confirm')
         invalid('读取确认方式不合法')
-      if (body.acknowledgeExternal !== true)
-        invalid('必须确认脑图内容可能发送到外部 Agent 或模型服务')
+      if (body.acknowledgeExternal !== true) invalid('必须确认脑图内容可能发送到MCP 连接或模型服务')
       let expiresInDays: number | null = null
       if (body.expiresInDays !== undefined && body.expiresInDays !== null) {
         const days = optionalInt(body.expiresInDays, 1, 365, 'expiresInDays')
@@ -760,7 +759,7 @@ export class AgentService {
     }
   }
   /**
-   * 外部 Agent 提交写入。按连接对每类操作的策略决定：
+   * MCP 连接提交写入。按连接对每类操作的策略决定：
    * 全部为 auto → 直接应用；含 confirm → 生成待确认提案；任一 off → 拒绝。
    */
   propose(connection: AgentConnection, body: unknown): AgentHttpResult {
@@ -977,7 +976,7 @@ export class AgentService {
     }
   }
   /**
-   * 外部 Agent 提交“创建新脑图”提案。需要连接独立授予 allowCreateMap，
+   * MCP 连接提交“创建新脑图”提案。需要连接独立授予 allowCreateMap，
    * 不依赖五类写操作权限；始终生成待确认提案，不进入自动写入。
    */
   private proposeNewMap(
