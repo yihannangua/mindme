@@ -23,6 +23,7 @@ import {
   saveAiSettings,
   updateAiProvider,
 } from '../ai/client'
+import { isAgentSoundEnabled, setAgentSoundEnabled } from '../ai/sound'
 
 interface Props {
   close: () => void
@@ -85,6 +86,7 @@ export function AiSettings({ close, csrf, notify }: Props) {
   const [usageHistoryError, setUsageHistoryError] = useState('')
   const [usageClearArmed, setUsageClearArmed] = useState(false)
   const [usageClearBusy, setUsageClearBusy] = useState(false)
+  const [soundEnabled, setSoundEnabled] = useState(() => isAgentSoundEnabled())
 
   useEffect(() => {
     void (async () => {
@@ -807,6 +809,25 @@ export function AiSettings({ close, csrf, notify }: Props) {
                   </div>
                 )}
               </div>
+            </section>
+          )}
+          {!form && (
+            <section className="ai-experience-settings" aria-label="AI 助手对话体验">
+              <h3>对话体验</h3>
+              <label className="ai-check">
+                <input
+                  type="checkbox"
+                  checked={soundEnabled}
+                  onChange={(event) => {
+                    setSoundEnabled(event.target.checked)
+                    setAgentSoundEnabled(event.target.checked)
+                  }}
+                />
+                回答完成后播放提示音
+              </label>
+              <p className="muted small">
+                只影响这台设备；关闭后，AI 助手回答完成、被停止或出错时都不会播放提示音。
+              </p>
             </section>
           )}
         </>

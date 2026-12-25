@@ -1753,3 +1753,105 @@ test('AI 上下文确认块在底部显示主选区、额外分支与合计', as
     await context.close()
   }
 })
+
+test('阶段3 P2：提示音开关可关闭、刷新后保持，并可重新开启', async ({ browser }) => {
+  test.setTimeout(120000)
+  const mock = await startMockProvider()
+  const context = await browser.newContext()
+  try {
+    const login = await context.request.post(`${base}/auth/dev-login`, {
+      headers: { origin: base },
+      data: {},
+    })
+    expect(login.status()).toBe(200)
+    const session = (await (await context.request.get(`${base}/auth/session`)).json()) as {
+      csrf: string
+    }
+    const provider = await context.request.post(`${base}/api/ai/providers`, {
+      headers: { origin: base, 'X-CSRF-Token': session.csrf },
+      data: {
+        name: `提示音 E2E ${Date.now()}`,
+        baseUrl: mock.baseUrl,
+        apiKey: e2eApiKey,
+        defaultModel: 'mock-chat',
+        setDefault: true,
+      },
+    })
+    expect(provider.status()).toBe(201)
+
+    const page = await context.newPage()
+    await page.addInitScript(() => {
+      const anyWindow = window as any
+      anyWindow.__agentToneStarts = 0
+      const proto = anyWindow.OscillatorNode?.prototype
+      if (!proto) return
+      const originalStart = proto.start
+      proto.start = function (...args: unknown[]) {
+        anyWindow.__agentToneStarts += 1
+        return originalStart.apply(this, args)
+      }
+    })
+    await page.goto(base)
+    await expect(page.getByRole('button', { name: '已同步', exact: true })).toBeVisible({
+      timeout: 20000,
+    })
+    await page.getByRole('button', { name: '节点 想要探索的事', exact: true }).click()
+    await page.getByRole('button', { name: '对话', exact: true }).click()
+    const panel = page.getByRole('complementary', { name: 'AI 助手面板' })
+    await expect(panel).toBeVisible()
+
+    await panel.getByRole('button', { name: '模型设置', exact: true }).click()
+    let dialog = page.getByRole('dialog')
+    let soundToggle = dialog.getByRole('checkbox', { name: '回答完成后播放提示音' })
+    await expect(soundToggle).toBeChecked()
+    await soundToggle.uncheck()
+    expect(await page.evaluate(() => localStorage.getItem('mindme.ai.sound.v1'))).toBe('off')
+    await dialog.getByRole('button', { name: '关闭对话框' }).click()
+
+    const composer = panel.getByLabel('向AI 助手提问')
+    const assistantCount = await panel.locator('.ai-message.assistant').count()
+    await composer.fill('提示音关闭测试')
+    await composer.press('Enter')
+    await expect(panel.locator('.ai-message.assistant')).toHaveCount(assistantCount + 1, {
+      timeout: 15000,
+    })
+    await expect(panel.getByRole('button', { name: '停止生成', exact: true })).toHaveCount(0, {
+      timeout: 15000,
+    })
+    expect(await page.evaluate(() => (window as any).__agentToneStarts)).toBe(0)
+
+    await page.reload()
+    await expect(page.getByRole('button', { name: '已同步', exact: true })).toBeVisible({
+      timeout: 20000,
+    })
+    await page.getByRole('button', { name: '对话', exact: true }).click()
+    const panelAfterReload = page.getByRole('complementary', { name: 'AI 助手面板' })
+    await expect(panelAfterReload).toBeVisible()
+    await panelAfterReload.getByRole('button', { name: '模型设置', exact: true }).click()
+    dialog = page.getByRole('dialog')
+    soundToggle = dialog.getByRole('checkbox', { name: '回答完成后播放提示音' })
+    await expect(soundToggle).not.toBeChecked()
+    await soundToggle.check()
+    await dialog.getByRole('button', { name: '关闭对话框' }).click()
+
+    const composerAfterReload = panelAfterReload.getByLabel('向AI 助手提问')
+    const countAfterReload = await panelAfterReload.locator('.ai-message.assistant').count()
+    await composerAfterReload.fill('提示音开启测试')
+    await composerAfterReload.press('Enter')
+    await expect(panelAfterReload.locator('.ai-message.assistant')).toHaveCount(
+      countAfterReload + 1,
+      {
+        timeout: 15000,
+      },
+    )
+    await expect(
+      panelAfterReload.getByRole('button', { name: '停止生成', exact: true }),
+    ).toHaveCount(0, {
+      timeout: 15000,
+    })
+    await expect.poll(() => page.evaluate(() => (window as any).__agentToneStarts)).toBe(2)
+  } finally {
+    await context.close()
+    await mock.close()
+  }
+})

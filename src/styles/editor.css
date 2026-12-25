@@ -4554,7 +4554,8 @@ button.primary:hover {
 .ai-settings-dialog .ai-provider-list,
 .ai-settings-dialog .ai-provider-form,
 .ai-settings-dialog .ai-write-settings,
-.ai-settings-dialog .ai-usage-settings {
+.ai-settings-dialog .ai-usage-settings,
+.ai-settings-dialog .ai-experience-settings {
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -4562,12 +4563,14 @@ button.primary:hover {
 .ai-settings-dialog .ai-provider-list h3,
 .ai-settings-dialog .ai-provider-form h3,
 .ai-settings-dialog .ai-write-settings h3,
-.ai-settings-dialog .ai-usage-settings h3 {
+.ai-settings-dialog .ai-usage-settings h3,
+.ai-settings-dialog .ai-experience-settings h3 {
   margin: 0;
   font-size: 13px;
 }
 .ai-settings-dialog .ai-write-settings,
-.ai-settings-dialog .ai-usage-settings {
+.ai-settings-dialog .ai-usage-settings,
+.ai-settings-dialog .ai-experience-settings {
   margin-top: 0;
   padding-top: 16px;
   border-top: 1px solid var(--line);
@@ -7189,4 +7192,8 @@ button.primary:hover {
     overflow: visible;
     padding-right: 0;
   }
+}
+
+.ai-settings-dialog .ai-experience-settings > p {
+  margin: 0;
 }
