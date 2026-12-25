@@ -104,7 +104,12 @@ export function UpdateGuide({
   }
 
   return (
-    <Dialog title={`发现新版本 v${latest.version}`} close={close} className="update-dialog" wide>
+    <Dialog
+      title={`发现新版本 v${latest.version}`}
+      close={close}
+      className="update-dialog"
+      size="md"
+    >
       <div className="update-summary">
         <p>
           <strong>当前页面 v{currentVersion}</strong>

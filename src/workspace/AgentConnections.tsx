@@ -65,18 +65,22 @@ function WritePolicyEditor({
   return (
     <div className="agent-policy-grid">
       {writeOperations.map(({ key, label }) => (
-        <label key={key} className="agent-policy-item">
-          <span>{label}</span>
-          <select
-            aria-label={`${prefix}${label}执行方式`}
-            value={value[key]}
-            onChange={(event) => onChange({ ...value, [key]: event.target.value as WriteMode })}
-          >
-            <option value="off">不允许</option>
-            <option value="confirm">需确认</option>
-            <option value="auto">自动</option>
-          </select>
-        </label>
+        <div key={key} className="agent-policy-item">
+          <span className="agent-policy-label">{label}</span>
+          <div className="agent-policy-seg" role="group" aria-label={`${prefix}${label}执行方式`}>
+            {(Object.keys(writeModeLabels) as WriteMode[]).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                aria-pressed={value[key] === mode}
+                className={value[key] === mode ? 'active' : ''}
+                onClick={() => onChange({ ...value, [key]: mode })}
+              >
+                {writeModeLabels[mode]}
+              </button>
+            ))}
+          </div>
+        </div>
       ))}
     </div>
   )
@@ -699,7 +703,7 @@ export function AgentConnections({
 
   if (!enabled)
     return (
-      <Dialog title="MCP 连接（未启用）" close={close} wide>
+      <Dialog title="MCP 连接（未启用）" close={close} size="lg">
         <p className="muted">
           MCP 连接当前在服务端未启用。自托管部署默认开启；当前实例可能显式设置了{' '}
           <code>AGENT_READONLY=false</code>，或仍在使用旧版服务端。
@@ -929,7 +933,7 @@ export function AgentConnections({
   const mapTitle = (mapId: string) => maps.find((map) => map.id === mapId)?.title ?? mapId
 
   return (
-    <Dialog title="MCP 连接" close={close} wide>
+    <Dialog title="MCP 连接" close={close} size="lg">
       <p className="muted">
         MCP 连接使用独立凭据，只能访问你明确授权的服务端已同步内容。每类写操作可设为
         不允许、需确认或自动；自动操作不逐次确认。连接设置可随时编辑，不共享浏览器会话、 Passkey

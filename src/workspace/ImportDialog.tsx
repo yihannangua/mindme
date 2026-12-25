@@ -48,7 +48,7 @@ export function ImportDialog({
         : '内容为空，没有新建脑图',
     )
   return (
-    <Dialog title="导入内容" close={close}>
+    <Dialog title="导入内容" close={close} size="md">
       <div className="segmented">
         {(['outline', 'xmind', 'backup'] as const).map((key) => (
           <button

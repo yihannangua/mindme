@@ -356,7 +356,7 @@ export function AiSettings({ close, csrf, notify }: Props) {
   const formTitle = form?.id ? (adding ? '模型连接已添加' : '编辑模型连接') : '新增模型连接'
 
   return (
-    <Dialog title="AI 助手模型设置" close={close} wide className="ai-settings-dialog">
+    <Dialog title="AI 助手模型设置" close={close} size="lg" className="ai-settings-dialog">
       {loadError && (
         <p className="error-message" role="alert">
           {loadError}

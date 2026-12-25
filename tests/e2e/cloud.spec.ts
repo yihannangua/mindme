@@ -792,7 +792,10 @@ test('MCP 连接的写操作授权可在授权后编辑，并按 auto 策略直�
     const card = page.locator('.agent-connection').filter({ hasText: connectionName })
     await expect(card).toBeVisible()
     await card.getByRole('button', { name: '编辑设置', exact: true }).click()
-    await card.getByLabel('编辑连接：新增节点执行方式').selectOption('auto')
+    await card
+      .getByRole('group', { name: '编辑连接：新增节点执行方式' })
+      .getByRole('button', { name: '自动', exact: true })
+      .click()
     await card.getByLabel('单次最多节点数').fill('2')
     await card.getByLabel('每日最多节点数').fill('4')
     await card.getByRole('button', { name: '保存设置', exact: true }).click()

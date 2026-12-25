@@ -1,16 +1,17 @@
 import { useEffect, useRef, type ReactNode } from 'react'
 import { X } from 'lucide-react'
+type DialogSize = 'sm' | 'md' | 'lg' | 'reading'
 export function Dialog({
   title,
   close,
   children,
-  wide = false,
+  size = 'sm',
   className,
 }: {
   title: string
   close: () => void
   children: ReactNode
-  wide?: boolean
+  size?: DialogSize
   className?: string
 }) {
   const ref = useRef<HTMLDialogElement>(null)
@@ -25,7 +26,7 @@ export function Dialog({
   }, [])
   return (
     <dialog
-      className={['dialog', wide && 'wide', className].filter(Boolean).join(' ')}
+      className={['dialog', `dialog-${size}`, className].filter(Boolean).join(' ')}
       ref={ref}
       onCancel={(event) => {
         event.preventDefault()

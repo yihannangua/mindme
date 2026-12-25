@@ -1901,7 +1901,7 @@ export default function App() {
         </Dialog>
       )}
       {dialog === 'backup' && (
-        <Dialog title="备份与恢复" close={() => setDialog('')}>
+        <Dialog title="备份与恢复" close={() => setDialog('')} size="md">
           <p className="muted">
             JSON 备份包含节点、标记、折叠与标签状态，并可包含 AI
             对话（含消息、归档状态与上下文选择）；旧版无 AI
@@ -1924,7 +1924,7 @@ export default function App() {
         </Dialog>
       )}
       {dialog === 'history' && map && (
-        <Dialog title="历史版本" close={() => setDialog('')} wide>
+        <Dialog title="历史版本" close={() => setDialog('')} size="md">
           <p className="muted">
             连续编辑每 5 分钟保存一个版本，短会话离开时补存，最多保留 10 个。恢复前保存当前内容。
           </p>
@@ -1960,7 +1960,7 @@ export default function App() {
         </Dialog>
       )}
       {dialog === 'restore' && map && (
-        <Dialog title="恢复历史版本" close={() => openDialog('history')} wide>
+        <Dialog title="恢复历史版本" close={() => openDialog('history')} size="md">
           {(() => {
             const version = map.history.find((v) => v.id === deleteId)
             return (
@@ -2002,7 +2002,7 @@ export default function App() {
         </Dialog>
       )}
       {dialog === 'trash' && (
-        <Dialog title={`回收站 · ${trash.length}`} close={() => setDialog('')} wide>
+        <Dialog title={`回收站 · ${trash.length}`} close={() => setDialog('')} size="md">
           <p className="muted">删除后保留 30 天，到期自动清理；在永久删除前名称仍占用。</p>
           {trash.length ? (
             trash.map((item) => (
@@ -2074,7 +2074,7 @@ export default function App() {
         </Dialog>
       )}
       {dialog === 'shortcuts' && (
-        <Dialog title="快捷键" close={() => setDialog('')} wide>
+        <Dialog title="快捷键" close={() => setDialog('')} size="md">
           <p className="muted">
             画布聚焦时使用；侧栏快捷键也可在工具栏操作。文字输入、中文输入法组合和系统文字剪贴板优先处理。
           </p>
@@ -2114,7 +2114,7 @@ export default function App() {
         />
       )}
       {dialog === 'drafts' && (
-        <Dialog title="冲突草稿" close={() => setDialog('')} wide>
+        <Dialog title="冲突草稿" close={() => setDialog('')} size="md">
           <p className="muted">以下修改没有覆盖云端内容。请复制需要的文字，再选择保留位置。</p>
           {state.snapshot.drafts.map((draft) => (
             <div className="draft" key={draft.id}>
@@ -2147,6 +2147,7 @@ export default function App() {
       {dialog === 'login' && (
         <Dialog
           title="账号与同步"
+          size="md"
           close={() => {
             setDialog('')
             setRecoveryCodes([])
