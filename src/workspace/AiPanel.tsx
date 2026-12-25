@@ -99,6 +99,24 @@ const AI_PANEL_WIDTH_KEY = 'mindme.ai.panel.width.v1'
 const AI_PANEL_MIN_WIDTH = 320
 const AI_PANEL_MAX_WIDTH = 760
 const AI_PANEL_DEFAULT_WIDTH = 430
+const CONVERSATION_VIRTUALIZE_AFTER = 80
+const CONVERSATION_VIRTUAL_ROW_HEIGHT = 61
+const CONVERSATION_VIRTUAL_ROW_GAP = 3
+const CONVERSATION_VIRTUAL_HEADER_HEIGHT = 22
+const CONVERSATION_VIRTUAL_GROUP_GAP = 10
+const CONVERSATION_VIRTUAL_OVERSCAN = 400
+const CONVERSATION_VIRTUAL_OVERLAY_ROOM = 120
+
+type ConversationListEntry =
+  | { kind: 'header'; key: string; label: string; top: number; height: number }
+  | {
+      kind: 'conversation'
+      key: string
+      conversation: AiConversation
+      top: number
+      height: number
+      position: number
+    }
 
 function clampPanelWidth(width: number): number {
   const max =
@@ -527,6 +545,11 @@ export function AiPanel({
   const [conversationSearch, setConversationSearch] = useState('')
   const [conversationListOpen, setConversationListOpen] = useState(false)
   const [conversationMenuId, setConversationMenuId] = useState<string | null>(null)
+  const conversationMenuRef = useRef<HTMLDivElement | null>(null)
+  const conversationMenuTriggerRef = useRef<HTMLButtonElement | null>(null)
+  const conversationListRef = useRef<HTMLDivElement | null>(null)
+  const [conversationListScrollTop, setConversationListScrollTop] = useState(0)
+  const [conversationListViewportHeight, setConversationListViewportHeight] = useState(0)
   const [renameConversationId, setRenameConversationId] = useState<string | null>(null)
   const [renameValue, setRenameValue] = useState('')
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null)
@@ -600,6 +623,70 @@ export function AiPanel({
     (total, group) => total + group.conversations.length,
     0,
   )
+  const conversationVirtualized = searchedConversationCount > CONVERSATION_VIRTUALIZE_AFTER
+  const conversationVirtualData = useMemo(() => {
+    const entries: ConversationListEntry[] = []
+    let top = 0
+    let position = 0
+    for (const [groupIndex, group] of conversationGroups.entries()) {
+      if (groupIndex > 0) top += CONVERSATION_VIRTUAL_GROUP_GAP
+      entries.push({
+        kind: 'header',
+        key: `header-${group.label}`,
+        label: group.label,
+        top,
+        height: CONVERSATION_VIRTUAL_HEADER_HEIGHT,
+      })
+      top += CONVERSATION_VIRTUAL_HEADER_HEIGHT
+      for (const [conversationIndex, conversation] of group.conversations.entries()) {
+        if (conversationIndex > 0) top += CONVERSATION_VIRTUAL_ROW_GAP
+        entries.push({
+          kind: 'conversation',
+          key: conversation.id,
+          conversation,
+          top,
+          height: CONVERSATION_VIRTUAL_ROW_HEIGHT,
+          position: ++position,
+        })
+        top += CONVERSATION_VIRTUAL_ROW_HEIGHT
+      }
+    }
+    return { entries, totalHeight: top, position }
+  }, [conversationGroups])
+  const conversationVirtualWindow = useMemo(() => {
+    if (!conversationVirtualized) return []
+    const start = conversationListScrollTop - CONVERSATION_VIRTUAL_OVERSCAN
+    const end =
+      conversationListScrollTop +
+      Math.max(conversationListViewportHeight, 1) +
+      CONVERSATION_VIRTUAL_OVERSCAN
+    return conversationVirtualData.entries.filter(
+      (entry) => entry.top + entry.height >= start && entry.top <= end,
+    )
+  }, [
+    conversationVirtualized,
+    conversationListScrollTop,
+    conversationListViewportHeight,
+    conversationVirtualData,
+  ])
+
+  useEffect(() => {
+    if (!conversationListOpen) return
+    const list = conversationListRef.current
+    if (!list) return
+    const measure = () => setConversationListViewportHeight(list.clientHeight)
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(list)
+    return () => observer.disconnect()
+  }, [conversationListOpen])
+
+  useEffect(() => {
+    if (!conversationListOpen) return
+    setConversationListScrollTop(0)
+    if (conversationListRef.current) conversationListRef.current.scrollTop = 0
+  }, [conversationListOpen, conversationSearch, conversationFilter])
 
   const pullConversations = async (forceFull = false) => {
     if (!authenticated) return
@@ -940,6 +1027,7 @@ export function AiPanel({
       }
       if (conversationMenuId) {
         setConversationMenuId(null)
+        queueMicrotask(() => conversationMenuTriggerRef.current?.focus())
         return
       }
       setConversationListOpen(false)
@@ -948,6 +1036,11 @@ export function AiPanel({
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [conversationListOpen, conversationMenuId, deleteConfirmId, renameConversationId])
+
+  useEffect(() => {
+    if (!conversationMenuId) return
+    conversationMenuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus()
+  }, [conversationMenuId])
 
   useEffect(() => {
     if (!conversationNotice) return
@@ -1866,6 +1959,132 @@ export function AiPanel({
     </button>
   )
 
+  const renderConversationRecord = (conversation: AiConversation) => {
+    const archived = conversation.archivedAt !== null
+    return (
+      <>
+        <div className="ai-conversation-history-row">
+          <button
+            type="button"
+            className={`ai-conversation-history-main ${
+              conversation.id === activeConversationId ? 'active' : ''
+            }`}
+            aria-current={conversation.id === activeConversationId ? 'true' : undefined}
+            disabled={streaming}
+            onClick={() => switchConversation(conversation.id)}
+          >
+            <span className="ai-conversation-history-name">{conversation.title}</span>
+            <span className="muted small ai-conversation-history-meta">
+              {conversation.messages.length} 条 · {conversationTimeLabel(conversation.updatedAt)}
+              {archived && <span className="ai-conversation-archived-tag">已归档</span>}
+            </span>
+          </button>
+          <button
+            type="button"
+            className="ai-conversation-history-more"
+            aria-label={`对话操作：${conversation.title}`}
+            aria-haspopup="menu"
+            aria-expanded={conversationMenuId === conversation.id}
+            disabled={streaming}
+            onClick={(event) => {
+              const opening = conversationMenuId !== conversation.id
+              setConversationMenuId(opening ? conversation.id : null)
+              setDeleteConfirmId(null)
+              if (opening) conversationMenuTriggerRef.current = event.currentTarget
+            }}
+          >
+            ⋯
+          </button>
+        </div>
+        {conversationMenuId === conversation.id && (
+          <div
+            ref={conversationMenuRef}
+            className="ai-conversation-history-menu"
+            role="menu"
+            aria-label={`对话操作：${conversation.title}`}
+            onKeyDown={(event) => {
+              const items = Array.from(
+                event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+              )
+              if (items.length === 0) return
+              const current = items.indexOf(document.activeElement as HTMLButtonElement)
+              const focusAt = (index: number) =>
+                items[(index + items.length) % items.length]?.focus()
+              if (event.key === 'ArrowDown') {
+                event.preventDefault()
+                focusAt(current + 1)
+              } else if (event.key === 'ArrowUp') {
+                event.preventDefault()
+                focusAt(current - 1)
+              } else if (event.key === 'Home') {
+                event.preventDefault()
+                focusAt(0)
+              } else if (event.key === 'End') {
+                event.preventDefault()
+                focusAt(items.length - 1)
+              } else if (event.key === 'Escape') {
+                event.preventDefault()
+                event.stopPropagation()
+                setConversationMenuId(null)
+                conversationMenuTriggerRef.current?.focus()
+              } else if (event.key === 'Tab') {
+                event.preventDefault()
+                setConversationMenuId(null)
+                conversationMenuTriggerRef.current?.focus()
+              }
+            }}
+          >
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => openConversationRename(conversation)}
+            >
+              重命名
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => toggleArchiveConversation(conversation.id)}
+            >
+              {archived ? '恢复' : '归档'}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="danger"
+              onClick={() => {
+                setConversationMenuId(null)
+                setDeleteConfirmId(conversation.id)
+              }}
+            >
+              删除
+            </button>
+          </div>
+        )}
+        {deleteConfirmId === conversation.id && (
+          <div className="ai-conversation-row-delete" role="alertdialog" aria-label="确认删除对话">
+            <p>
+              删除「{conversation.title}
+              」及全部消息？删除会同步到其他设备，且无法恢复；不保证上游模型服务商已删除。
+            </p>
+            <div className="button-row">
+              <button
+                type="button"
+                className="danger"
+                onClick={() => void deleteConversationById(conversation.id)}
+              >
+                确认删除
+              </button>
+              <button type="button" onClick={() => setDeleteConfirmId(null)}>
+                取消
+              </button>
+            </div>
+          </div>
+        )}
+      </>
+    )
+  }
+
   return (
     <aside
       className={`ai-panel ${open ? '' : 'hidden'} ${
@@ -2075,129 +2294,73 @@ export function AiPanel({
             {map ? `当前脑图《${map.title}》的对话` : '独立对话'} · 共 {searchedConversationCount}{' '}
             个
           </p>
-          <div className="ai-conversation-manager-list">
-            {conversationGroups.map((group) => (
-              <section key={group.label} className="ai-conversation-group" aria-label={group.label}>
-                <h4>{group.label}</h4>
-                <ul className="ai-conversation-history-list">
-                  {group.conversations.map((conversation) => {
-                    const archived = conversation.archivedAt !== null
-                    return (
-                      <li
-                        key={conversation.id}
-                        className={conversation.id === activeConversationId ? 'active' : ''}
-                      >
-                        <div className="ai-conversation-history-row">
-                          <button
-                            type="button"
-                            className={`ai-conversation-history-main ${
-                              conversation.id === activeConversationId ? 'active' : ''
-                            }`}
-                            aria-current={
-                              conversation.id === activeConversationId ? 'true' : undefined
-                            }
-                            disabled={streaming}
-                            onClick={() => switchConversation(conversation.id)}
-                          >
-                            <span className="ai-conversation-history-name">
-                              {conversation.title}
-                            </span>
-                            <span className="muted small ai-conversation-history-meta">
-                              {conversation.messages.length} 条 ·{' '}
-                              {conversationTimeLabel(conversation.updatedAt)}
-                              {archived && (
-                                <span className="ai-conversation-archived-tag">已归档</span>
-                              )}
-                            </span>
-                          </button>
-                          <button
-                            type="button"
-                            className="ai-conversation-history-more"
-                            aria-label={`对话操作：${conversation.title}`}
-                            aria-haspopup="menu"
-                            aria-expanded={conversationMenuId === conversation.id}
-                            disabled={streaming}
-                            onClick={() => {
-                              setConversationMenuId((current) =>
-                                current === conversation.id ? null : conversation.id,
-                              )
-                              setDeleteConfirmId(null)
-                            }}
-                          >
-                            ⋯
-                          </button>
-                        </div>
-                        {conversationMenuId === conversation.id && (
-                          <div
-                            className="ai-conversation-history-menu"
-                            role="menu"
-                            aria-label={`对话操作：${conversation.title}`}
-                          >
-                            <button
-                              type="button"
-                              role="menuitem"
-                              onClick={() => openConversationRename(conversation)}
-                            >
-                              重命名
-                            </button>
-                            <button
-                              type="button"
-                              role="menuitem"
-                              onClick={() => toggleArchiveConversation(conversation.id)}
-                            >
-                              {archived ? '恢复' : '归档'}
-                            </button>
-                            <button
-                              type="button"
-                              role="menuitem"
-                              className="danger"
-                              onClick={() => {
-                                setConversationMenuId(null)
-                                setDeleteConfirmId(conversation.id)
-                              }}
-                            >
-                              删除
-                            </button>
-                          </div>
-                        )}
-                        {deleteConfirmId === conversation.id && (
-                          <div
-                            className="ai-conversation-row-delete"
-                            role="alertdialog"
-                            aria-label="确认删除对话"
-                          >
-                            <p>
-                              删除「{conversation.title}
-                              」及全部消息？删除会同步到其他设备，且无法恢复；不保证上游模型服务商已删除。
-                            </p>
-                            <div className="button-row">
-                              <button
-                                type="button"
-                                className="danger"
-                                onClick={() => void deleteConversationById(conversation.id)}
-                              >
-                                确认删除
-                              </button>
-                              <button type="button" onClick={() => setDeleteConfirmId(null)}>
-                                取消
-                              </button>
-                            </div>
-                          </div>
-                        )}
-                      </li>
-                    )
-                  })}
-                </ul>
-              </section>
-            ))}
-            {conversationGroups.length === 0 && (
-              <p className="muted small ai-conversation-manager-empty">
-                {conversationSearch.trim()
-                  ? '没有匹配的对话。'
-                  : conversationFilter === 'archived'
-                    ? '暂无已归档对话。'
-                    : '暂无活跃对话。'}
-              </p>
+          <div
+            ref={conversationListRef}
+            className="ai-conversation-manager-list"
+            onScroll={(event) => setConversationListScrollTop(event.currentTarget.scrollTop)}
+          >
+            {conversationVirtualized ? (
+              <ul
+                className="ai-conversation-history-list ai-conversation-history-list-virtual"
+                aria-label="对话列表"
+                style={{
+                  height: conversationVirtualData.totalHeight + CONVERSATION_VIRTUAL_OVERLAY_ROOM,
+                }}
+              >
+                {conversationVirtualWindow.map((entry) =>
+                  entry.kind === 'header' ? (
+                    <li
+                      key={entry.key}
+                      className="ai-conversation-group ai-conversation-virtual-header"
+                      role="presentation"
+                      style={{ top: entry.top, height: entry.height }}
+                    >
+                      <h4>{entry.label}</h4>
+                    </li>
+                  ) : (
+                    <li
+                      key={entry.key}
+                      className={entry.conversation.id === activeConversationId ? 'active' : ''}
+                      aria-posinset={entry.position}
+                      aria-setsize={conversationVirtualData.position}
+                      style={{ top: entry.top, height: entry.height }}
+                    >
+                      {renderConversationRecord(entry.conversation)}
+                    </li>
+                  ),
+                )}
+              </ul>
+            ) : (
+              <>
+                {conversationGroups.map((group) => (
+                  <section
+                    key={group.label}
+                    className="ai-conversation-group"
+                    aria-label={group.label}
+                  >
+                    <h4>{group.label}</h4>
+                    <ul className="ai-conversation-history-list">
+                      {group.conversations.map((conversation) => (
+                        <li
+                          key={conversation.id}
+                          className={conversation.id === activeConversationId ? 'active' : ''}
+                        >
+                          {renderConversationRecord(conversation)}
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                ))}
+                {conversationGroups.length === 0 && (
+                  <p className="muted small ai-conversation-manager-empty">
+                    {conversationSearch.trim()
+                      ? '没有匹配的对话。'
+                      : conversationFilter === 'archived'
+                        ? '暂无已归档对话。'
+                        : '暂无活跃对话。'}
+                  </p>
+                )}
+              </>
             )}
           </div>
         </div>

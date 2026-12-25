@@ -1873,3 +1873,121 @@ test('阶段3 P2：提示音开关可关闭、刷新后保持，并可重新开�
     await mock.close()
   }
 })
+
+test('阶段3 P2：大列表虚拟滚动与对话操作菜单键盘', async ({ browser }) => {
+  test.setTimeout(120000)
+  const suffix = Date.now().toString().slice(-6)
+  const oldestTitle = `大列表最末对话-${suffix}`
+  const context = await browser.newContext()
+  try {
+    const login = await context.request.post(`${base}/auth/dev-login`, {
+      headers: { origin: base },
+      data: {},
+    })
+    expect(login.status()).toBe(200)
+    const page = await context.newPage()
+    await page.goto(base)
+    await expect(page.getByRole('button', { name: '已同步', exact: true })).toBeVisible({
+      timeout: 20000,
+    })
+    const mapId = await page.evaluate(() => {
+      const raw = localStorage.getItem('mindme.workspace.v1')
+      if (!raw) return null
+      const workspace = JSON.parse(raw) as any
+      return workspace.panes?.[workspace.activePaneId]?.mapId ?? null
+    })
+    expect(typeof mapId).toBe('string')
+    const session = (await (await context.request.get(`${base}/auth/session`)).json()) as {
+      csrf: string
+    }
+    const now = Date.now()
+    const saveConversation = async (id: string, title: string, updatedAt: number) => {
+      const response = await context.request.post(`${base}/api/ai/conversations/${id}/save`, {
+        headers: { origin: base, 'X-CSRF-Token': session.csrf },
+        data: {
+          title,
+          mapId,
+          mode: 'map',
+          draft: null,
+          messages: [],
+          createdAt: updatedAt,
+          updatedAt,
+          archivedAt: null,
+          baseRev: 0,
+        },
+      })
+      expect(response.status()).toBe(200)
+    }
+    for (let index = 0; index < 85; index++)
+      await saveConversation(
+        `virtual-many-${suffix}-${index}`,
+        `大列表对话 ${index}`,
+        now - index * 1000,
+      )
+    await saveConversation(`virtual-oldest-${suffix}`, oldestTitle, now - 400 * 86400000)
+
+    await page.reload()
+    await expect(page.getByRole('button', { name: '已同步', exact: true })).toBeVisible({
+      timeout: 20000,
+    })
+    await page.getByRole('button', { name: '对话', exact: true }).click()
+    const panel = page.getByRole('complementary', { name: 'AI 助手面板' })
+    await expect(panel).toBeVisible()
+    await panel.getByRole('button', { name: /切换历史对话/ }).click()
+    const manager = panel.getByRole('region', { name: '对话管理' })
+    await expect(manager).toBeVisible()
+    const list = manager.locator('.ai-conversation-manager-list')
+    const virtualList = manager.locator('.ai-conversation-history-list-virtual')
+    await expect(virtualList).toBeVisible()
+    const rendered = await manager.locator('.ai-conversation-history-row').count()
+    expect(rendered).toBeGreaterThan(0)
+    expect(rendered).toBeLessThan(40)
+    await expect(
+      manager.locator('.ai-conversation-history-main').filter({ hasText: oldestTitle }),
+    ).toHaveCount(0)
+    const firstSetSize = await manager
+      .locator('.ai-conversation-history-list-virtual > li[aria-setsize]')
+      .first()
+      .getAttribute('aria-setsize')
+    expect(Number(firstSetSize)).toBeGreaterThan(80)
+
+    await list.evaluate((element) => {
+      element.scrollTop = element.scrollHeight
+      element.dispatchEvent(new Event('scroll', { bubbles: true }))
+    })
+    const oldestMain = manager
+      .locator('.ai-conversation-history-main')
+      .filter({ hasText: oldestTitle })
+    await expect(oldestMain).toBeVisible({ timeout: 10000 })
+    expect(await manager.locator('.ai-conversation-history-row').count()).toBeLessThan(40)
+
+    const oldestRow = oldestMain.locator('xpath=..')
+    const more = oldestRow.getByRole('button', { name: `对话操作：${oldestTitle}`, exact: true })
+    await more.click()
+    const menu = manager.getByRole('menu')
+    await expect(menu).toBeVisible()
+    await expect(menu.getByRole('menuitem', { name: '重命名', exact: true })).toBeFocused()
+    await page.keyboard.press('ArrowDown')
+    await expect(menu.getByRole('menuitem', { name: '归档', exact: true })).toBeFocused()
+    await page.keyboard.press('ArrowDown')
+    await expect(menu.getByRole('menuitem', { name: '删除', exact: true })).toBeFocused()
+    await page.keyboard.press('ArrowDown')
+    await expect(menu.getByRole('menuitem', { name: '重命名', exact: true })).toBeFocused()
+    await page.keyboard.press('End')
+    await expect(menu.getByRole('menuitem', { name: '删除', exact: true })).toBeFocused()
+    await page.keyboard.press('Home')
+    await expect(menu.getByRole('menuitem', { name: '重命名', exact: true })).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(menu).toHaveCount(0)
+    await expect(more).toBeFocused()
+    await expect(manager.locator('.ai-conversation-history-list-virtual')).toBeVisible()
+
+    await more.click()
+    await expect(menu).toBeVisible()
+    await page.keyboard.press('Tab')
+    await expect(menu).toHaveCount(0)
+    await expect(more).toBeFocused()
+  } finally {
+    await context.close()
+  }
+})
