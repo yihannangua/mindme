@@ -2811,19 +2811,12 @@ button.primary:hover {
   width: 25px;
   height: 25px;
   flex: 0 0 auto;
-  border: 1px solid #c8dbd3;
-  border-radius: 8px;
-  background: #fff;
   color: var(--green);
 }
 .agent-branch-result:hover:not(:disabled) .agent-branch-result-plus {
-  border-color: #74a994;
-  background: #4d8b74;
-  color: #fff;
+  color: var(--green-deep);
 }
 .agent-branch-result.is-selected .agent-branch-result-plus {
-  border-color: #9dc5b5;
-  background: #e1f2ea;
   color: #3e7b65;
 }
 .agent-credential {

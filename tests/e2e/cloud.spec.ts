@@ -593,6 +593,11 @@ test('MCP 连接指定分支按需搜索：跨脑图、逐字筛选、点选与�
     })
     await expect(pick).not.toContainText('添加')
     await expect(pick.locator('button')).toHaveCount(0)
+    await expect(pick.locator('.agent-branch-result-plus')).toHaveCSS('border-top-style', 'none')
+    await expect(pick.locator('.agent-branch-result-plus')).toHaveCSS(
+      'background-color',
+      'rgba(0, 0, 0, 0)',
+    )
     await pick.click()
     const chosen = dialog.getByRole('list', { name: '创建连接：已选写入分支' })
     await expect(chosen.locator('li')).toHaveCount(1)
