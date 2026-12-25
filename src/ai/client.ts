@@ -2,6 +2,9 @@ import type {
   AiContextEvent,
   AiContextPreview,
   AiContextSelection,
+  AiConversationDeltaRequest,
+  AiConversationDeltaResponse,
+  AiConversationSyncDeltaResponse,
   AiConversationSyncResponse,
   AiConversationView,
   AiProposalView,
@@ -102,6 +105,11 @@ export async function fetchAiUsageCsv(): Promise<{ text: string; filename: strin
 export const syncAiConversations = (since: number) =>
   call<AiConversationSyncResponse>(`/api/ai/sync?since=${Math.max(0, Math.floor(since))}`)
 
+export const syncAiConversationDeltas = (since: number) =>
+  call<AiConversationSyncDeltaResponse>(
+    `/api/ai/sync/delta?since=${Math.max(0, Math.floor(since))}`,
+  )
+
 export const saveAiConversation = (
   csrf: string,
   conversation: AiConversationView,
@@ -125,6 +133,17 @@ export const saveAiConversation = (
       },
     },
   )
+
+export const saveAiConversationDelta = (
+  csrf: string,
+  id: string,
+  body: AiConversationDeltaRequest,
+) =>
+  call<AiConversationDeltaResponse>(`/api/ai/conversations/${encodeURIComponent(id)}/delta`, {
+    method: 'POST',
+    csrf,
+    body,
+  })
 
 export const deleteAiConversation = (csrf: string, id: string, baseRev: number) =>
   call<{ conversation: AiConversationView }>(

@@ -2086,6 +2086,141 @@ describe('AI 助手上下文预览与流式问答', () => {
     expect(((await revive.json()) as Record<string, any>).code).toBe('AI_CONVERSATION_DELETED')
   })
 
+  it('阶段3 P2 对话增量：delta 只回变化消息，冲突回退，全量保存 full 重置', async () => {
+    const { post, auth, request } = await ready()
+    const id = 'conv-m3-delta'
+    const initial = {
+      id,
+      title: '增量同步对话',
+      mapId: null,
+      mode: 'independent',
+      draft: null,
+      messages: [
+        { id: 'u-delta-1', role: 'user', content: '第一问', status: 'complete', createdAt: 1 },
+        { id: 'a-delta-1', role: 'assistant', content: '第一答', status: 'complete', createdAt: 2 },
+      ],
+      createdAt: 1,
+      updatedAt: 1,
+      archivedAt: null,
+      deletedAt: null,
+      rev: 0,
+    }
+    const initialResponse = await post(
+      `/api/ai/conversations/${id}/save`,
+      { ...initial, baseRev: 0 },
+      auth.cookie,
+      auth.csrf,
+    )
+    expect(initialResponse.status).toBe(200)
+    const rev1 = ((await initialResponse.json()) as Record<string, any>).conversation.rev as number
+    const getDelta = async (since: number) =>
+      (await (
+        await request(`/api/ai/sync/delta?since=${since}`, { headers: { cookie: auth.cookie } })
+      ).json()) as Record<string, any>
+    const delta = (body: Record<string, unknown>) =>
+      post(`/api/ai/conversations/${id}/delta`, body, auth.cookie, auth.csrf)
+
+    expect((await getDelta(rev1)).conversations).toEqual([])
+
+    const appended = await delta({
+      baseRev: rev1,
+      title: '增量同步对话',
+      mapId: null,
+      mode: 'independent',
+      draft: null,
+      createdAt: 1,
+      updatedAt: 2,
+      archivedAt: null,
+      upsertMessages: [
+        { id: 'a-delta-2', role: 'assistant', content: '第二答', status: 'complete', createdAt: 3 },
+      ],
+    })
+    expect(appended.status).toBe(200)
+    const appendedBody = (await appended.json()) as Record<string, any>
+    expect(appendedBody.conversation.messages).toBeUndefined()
+    expect(appendedBody.conversation.rev).toBeGreaterThan(rev1)
+    expect(appendedBody.messages.map((message: any) => message.id)).toEqual(['a-delta-2'])
+    expect(appendedBody.messages[0].seq).toBe(2)
+    const rev2 = appendedBody.conversation.rev as number
+
+    const appendDelta = await getDelta(rev1)
+    const appendItem = appendDelta.conversations.find((item: any) => item.id === id)
+    expect(appendItem.full).toBe(false)
+    expect(appendItem.messages.map((message: any) => message.id)).toEqual(['a-delta-2'])
+    expect(JSON.stringify(appendItem)).not.toContain('u-delta-1')
+
+    const edited = await delta({
+      baseRev: rev2,
+      title: '增量同步对话（已改名）',
+      mapId: null,
+      mode: 'independent',
+      draft: null,
+      createdAt: 1,
+      updatedAt: 4,
+      archivedAt: null,
+      upsertMessages: [
+        {
+          id: 'a-delta-1',
+          role: 'assistant',
+          content: '第一答（已修订）',
+          status: 'complete',
+          createdAt: 2,
+        },
+      ],
+    })
+    expect(edited.status).toBe(200)
+    const editedBody = (await edited.json()) as Record<string, any>
+    const rev3 = editedBody.conversation.rev as number
+    expect(editedBody.messages[0].seq).toBe(1)
+    const editedDelta = await getDelta(rev2)
+    const editedItem = editedDelta.conversations.find((item: any) => item.id === id)
+    expect(editedItem.full).toBe(false)
+    expect(editedItem.title).toBe('增量同步对话（已改名）')
+    expect(editedItem.messages.map((message: any) => message.id)).toEqual(['a-delta-1'])
+
+    const stale = await delta({
+      baseRev: rev1,
+      title: '旧基线',
+      mapId: null,
+      mode: 'independent',
+      draft: null,
+      createdAt: 1,
+      updatedAt: 5,
+      archivedAt: null,
+      upsertMessages: [],
+    })
+    expect(stale.status).toBe(409)
+    const staleBody = (await stale.json()) as Record<string, any>
+    expect(staleBody.code).toBe('AI_CONVERSATION_CONFLICT')
+    expect(staleBody.conversation.messages).toHaveLength(3)
+
+    const full = await post(
+      `/api/ai/conversations/${id}/save`,
+      {
+        ...initial,
+        title: '全量重置对话',
+        updatedAt: 6,
+        archivedAt: null,
+        messages: [initial.messages[0], { ...initial.messages[1], content: '第一答（已修订）' }],
+        baseRev: rev3,
+      },
+      auth.cookie,
+      auth.csrf,
+    )
+    expect(full.status).toBe(200)
+    const rev4 = ((await full.json()) as Record<string, any>).conversation.rev as number
+    const afterFull = await getDelta(rev3)
+    const resetItem = afterFull.conversations.find((item: any) => item.id === id)
+    expect(resetItem.full).toBe(true)
+    expect(resetItem.messages.map((message: any) => message.id)).toEqual(['u-delta-1', 'a-delta-1'])
+
+    const oldFull = (await (
+      await request('/api/ai/sync?since=0', { headers: { cookie: auth.cookie } })
+    ).json()) as Record<string, any>
+    expect(oldFull.conversations.find((item: any) => item.id === id).messages).toHaveLength(2)
+    expect(rev4).toBeGreaterThan(rev3)
+  })
+
   it('M3 归档与固定：archivedAt/pinned 往返同步；归档后拒绝发送，恢复后可继续', async () => {
     const { post, auth, request, seeded, providerId } = await ready()
     const id = 'conv-m3-archive'
@@ -2174,7 +2309,11 @@ describe('AI 助手上下文预览与流式问答', () => {
         await request('/api/ai/settings', { headers: { cookie: auth.cookie } })
       ).json()) as Record<string, any>
     let initial = await settings()
-    expect(initial.usageLimits).toEqual({ dailyCalls: 100, maxOutputTokens: 384000 })
+    expect(initial.usageLimits).toEqual({
+      dailyCalls: 100,
+      maxOutputTokens: 384000,
+      historyDays: 180,
+    })
     expect(initial.usage.calls).toBe(0)
     expect(initial.usage.dailyCallLimit).toBe(100)
     expect(initial.usage.day).toBe(
@@ -2427,6 +2566,13 @@ describe('AI 助手上下文预览与流式问答', () => {
     ).json()) as Record<string, any>
     const today = settings.usage.day as string
     expect(settings.usage.calls).toBe(1)
+    const keepHistory = await post(
+      '/api/ai/settings',
+      { usageLimits: { dailyCalls: 100, maxOutputTokens: 384000, historyDays: 0 } },
+      auth.cookie,
+      auth.csrf,
+    )
+    expect(keepHistory.status).toBe(200)
 
     for (let index = 0; index < 55; index++)
       app.database.sql.exec(
@@ -2505,5 +2651,101 @@ describe('AI 助手上下文预览与流式问答', () => {
     ).json()) as Record<string, any>
     expect(after.total).toBe(1)
     expect(after.records[0].requestId).toBe('p1-usage-history-turn')
+  })
+
+  it('阶段3 P2 用量保留：默认180天，0=永久，旧客户端缺字段保持现值，逾期自动清理不影响今日', async () => {
+    const { app, post, request, auth, providerId } = await ready()
+    const getSettings = async () =>
+      (await (
+        await request('/api/ai/settings', { headers: { cookie: auth.cookie } })
+      ).json()) as Record<string, any>
+    const setHistory = (historyDays: number) =>
+      post(
+        '/api/ai/settings',
+        { usageLimits: { dailyCalls: 100, maxOutputTokens: 384000, historyDays } },
+        auth.cookie,
+        auth.csrf,
+      )
+    const dayMinus = (day: string, days: number) => {
+      const [y, m, d] = day.split('-').map(Number)
+      return new Date(Date.UTC(y, m - 1, d - days)).toISOString().slice(0, 10)
+    }
+    const insertUsage = (id: string, day: string) =>
+      app.database.sql.exec(
+        `INSERT INTO ai_usage
+          (id, at, day, provider_id, model, conversation_id, request_id, input_tokens, output_tokens, usage_known, ok, duration_ms, kind)
+         VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, 1, 1, 25, 'turn')`,
+        id,
+        1000,
+        day,
+        providerId,
+        'mock-chat',
+        `request-${id}`,
+        10,
+        20,
+      )
+
+    let settings = await getSettings()
+    expect(settings.usageLimits.historyDays).toBe(180)
+    const today = settings.usage.day as string
+
+    let saved = await setHistory(30)
+    expect(saved.status).toBe(200)
+    expect(((await saved.json()) as Record<string, any>).settings.usageLimits.historyDays).toBe(30)
+
+    // 旧客户端只提交旧的两个字段：不把历史保留期重置为默认。
+    const oldClient = await post(
+      '/api/ai/settings',
+      { usageLimits: { dailyCalls: 100, maxOutputTokens: 384000 } },
+      auth.cookie,
+      auth.csrf,
+    )
+    expect(oldClient.status).toBe(200)
+    expect(((await oldClient.json()) as Record<string, any>).settings.usageLimits.historyDays).toBe(
+      30,
+    )
+
+    for (const invalid of [-1, 3651, 1.5]) expect((await setHistory(invalid)).status).toBe(400)
+
+    insertUsage('retention-today-a', today)
+    insertUsage('retention-today-b', today)
+    insertUsage('retention-edge-29', dayMinus(today, 29))
+    insertUsage('retention-old-30', dayMinus(today, 30))
+
+    // GET 用量历史会触发自动清理；今天与边界内记录保留，30天前被清除。
+    const after = (await (
+      await request('/api/ai/usage?limit=50&offset=0', {
+        headers: { cookie: auth.cookie },
+      })
+    ).json()) as Record<string, any>
+    expect(after.total).toBe(3)
+    expect(after.records.map((item: any) => item.id).sort()).toEqual([
+      'retention-edge-29',
+      'retention-today-a',
+      'retention-today-b',
+    ])
+    settings = await getSettings()
+    expect(settings.usage.calls).toBe(2)
+    expect(settings.usageLimits.historyDays).toBe(30)
+
+    // 旧版本存储里若没有 historyDays，按默认 180 天读取。
+    app.database.sql.exec(
+      'UPDATE ai_settings SET usage_limits_json=? WHERE id=1',
+      JSON.stringify({ dailyCalls: 100, maxOutputTokens: 384000 }),
+    )
+    settings = await getSettings()
+    expect(settings.usageLimits.historyDays).toBe(180)
+
+    // 0 = 永久保留；重新设为永久后不再自动清掉很早的记录。
+    saved = await setHistory(0)
+    expect(saved.status).toBe(200)
+    insertUsage('retention-forever-ancient', '2000-01-01')
+    const forever = (await (
+      await request('/api/ai/usage?limit=50&offset=0', {
+        headers: { cookie: auth.cookie },
+      })
+    ).json()) as Record<string, any>
+    expect(forever.total).toBe(4)
+    expect(forever.records.some((item: any) => item.id === 'retention-forever-ancient')).toBe(true)
   })
 })

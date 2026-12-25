@@ -198,19 +198,30 @@ async function startMockProvider() {
   }
 }
 
-test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提案/授权、停止、对话与刷新丢失', async ({
-  browser,
-}) => {
-  const mock = await startMockProvider()
-  const context = await browser.newContext()
-  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
-  try {
+test.describe.serial('AI 助手 M1–M3 核心流程（拆分场景）', () => {
+  let mock: Awaited<ReturnType<typeof startMockProvider>>
+  let context: BrowserContext
+  let page: Page
+  let panel: Locator
+  let node: Locator
+  let dialog: Locator
+  let trigger: Locator
+  let composer: Locator
+  let chat: MockRequest
+  let pngBase64: string
+  let panelAfterReload: Locator
+  let anchorMarker: (name: string) => Locator
+
+  test.beforeAll(async ({ browser }) => {
+    mock = await startMockProvider()
+    context = await browser.newContext()
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'])
     const login = await context.request.post(`${base}/auth/dev-login`, {
       headers: { origin: base },
       data: {},
     })
     expect(login.status()).toBe(200)
-    const page = await context.newPage()
+    page = await context.newPage()
     await page.addInitScript(() => {
       const anyWindow = window as any
       anyWindow.__agentToneStarts = 0
@@ -227,7 +238,14 @@ test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提�
       timeout: 20000,
     })
     expect(await page.evaluate(() => (window as any).__agentToneStarts)).toBe(0)
+  })
 
+  test.afterAll(async () => {
+    await context.close()
+    await mock.close()
+  })
+
+  test('AI 助手 1/5：上下文选区、面板布局与宽度', async () => {
     // 无选区时点「对话」：默认以当前脑图的根节点为选区（根节点及其全部子节点）。
     await page.getByRole('button', { name: '节点 想要探索的事', exact: true }).click()
     await page.keyboard.press('Escape')
@@ -244,7 +262,7 @@ test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提�
     await expect(rootDefaultPanel).toBeHidden()
 
     // 准备一个带子节点的选区。
-    const node = page.getByRole('button', { name: '节点 想要探索的事', exact: true })
+    node = page.getByRole('button', { name: '节点 想要探索的事', exact: true })
     await expect(node).toBeVisible()
     await node.click()
     await page.keyboard.press('Tab')
@@ -270,7 +288,7 @@ test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提�
     // 左侧栏底部入口打开面板，并明确显示上下文来自所选节点及子树。
     const layoutBeforeOpen = await page.locator('.layout').boundingBox()
     await page.getByRole('button', { name: 'AI 助手', exact: true }).click()
-    const panel = page.getByRole('complementary', { name: 'AI 助手面板' })
+    panel = page.getByRole('complementary', { name: 'AI 助手面板' })
     await expect(panel).toBeVisible()
     await expect(panel.locator('.ai-panel-head h2')).toHaveText('AI 助手')
     const layoutAfterOpen = await page.locator('.layout').boundingBox()
@@ -293,7 +311,7 @@ test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提�
     await expect(panel.getByRole('button', { name: '父级', exact: true })).toBeVisible()
     await expect(panel.getByRole('button', { name: '整图', exact: true })).toBeVisible()
     await expect(panel.getByText(/真正发送的节点与正文/)).toHaveCount(0)
-    const anchorMarker = (name: string) =>
+    anchorMarker = (name: string) =>
       page.getByRole('button', { name: `节点 ${name}`, exact: true }).locator('.node-ai-anchor')
     const parentButton = panel.getByRole('button', { name: '父级', exact: true })
     await expect(parentButton).toBeEnabled()
@@ -348,10 +366,12 @@ test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提�
     await page.mouse.up()
     const after = await panel.boundingBox()
     expect(after!.width).toBeGreaterThan(before!.width + 80)
+  })
 
+  test('AI 助手 2/5：模型设置、模型选择与基础问答', async () => {
     // 模型设置：密钥只写不回显，列表只显示尾号。
     await panel.getByRole('button', { name: '模型设置', exact: true }).click()
-    const dialog = page.getByRole('dialog')
+    dialog = page.getByRole('dialog')
     await expect(dialog.getByRole('heading', { name: 'AI 助手模型设置' })).toBeVisible()
     await expect(dialog.getByRole('region', { name: '已配置的模型连接' })).toBeVisible()
     await dialog.getByRole('button', { name: '添加模型连接', exact: true }).click()
@@ -393,7 +413,7 @@ test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提�
     await dialog.getByRole('button', { name: '关闭对话框' }).click()
 
     // 设置保存后，底部模型选择器显示默认连接与模型。
-    const trigger = panel.getByRole('button', { name: '选择模型连接、模型与思考深度' })
+    trigger = panel.getByRole('button', { name: '选择模型连接、模型与思考深度' })
     await expect(trigger).toContainText('Mock E2E')
     await expect(trigger).toContainText('mock-chat')
     await expect(panel.getByText(/将发送/)).toContainText(/2 个节点/)
@@ -426,7 +446,7 @@ test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提�
     await expect(uploadButton).toBeVisible()
 
     // Enter 发送；回复按 Markdown 渲染。
-    const composer = panel.getByLabel('向AI 助手提问')
+    composer = panel.getByLabel('向AI 助手提问')
     await composer.fill('请分析这份预算')
     await composer.press('Enter')
     await expect(panel.getByRole('heading', { name: '分析结论' })).toBeVisible({ timeout: 15000 })
@@ -532,7 +552,7 @@ test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提�
     expect(copiedAnswer).not.toContain('已用时')
     expect(copiedAnswer).not.toContain('输入 15 · 输出 8 tokens')
 
-    const chat = mock.requests.filter((item) => item.url.endsWith('/chat/completions')).at(-1)!
+    chat = mock.requests.filter((item) => item.url.endsWith('/chat/completions')).at(-1)!
     const system = chat.body.messages[0].content as string
     expect(system).toContain('想要探索的事')
     expect(system).toContain('子主题预算甲')
@@ -547,7 +567,9 @@ test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提�
     expect(chat.body).not.toHaveProperty('reasoning_effort')
     expect(JSON.stringify(chat.body)).not.toContain(e2eApiKey)
     expect(chat.authorization).toBe(`Bearer ${e2eApiKey}`)
+  })
 
+  test('AI 助手 3/5：附件、长对话、停止与滚动', async () => {
     // 上传附件：Markdown、Word（.docx）、Excel（.xlsx）与图片。
     const docx = Buffer.from(
       zipSync({
@@ -569,7 +591,7 @@ test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提�
         ),
       }),
     )
-    const pngBase64 =
+    pngBase64 =
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
     const fileInput = panel.locator('.ai-file-input')
     expect(await fileInput.getAttribute('accept')).toContain('.docx')
@@ -818,14 +840,16 @@ test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提�
     await expect(panel.getByText('第二段', { exact: true })).toHaveCount(0)
     await expect(slowAssistant.locator('.ai-stream-stats')).toHaveText(frozenStats)
     expect(await page.evaluate(() => (window as any).__agentToneStarts)).toBe(toneStartsBeforeSlow)
+  })
 
+  test('AI 助手 4/5：刷新持久化、对话管理与多脑图', async () => {
     // M3：刷新后对话仍保留（IndexedDB v2 本地持久化）；随后删除旧对话，回到干净对话继续既有 M2 流程。
     await page.reload()
     await expect(page.getByRole('button', { name: '已同步', exact: true })).toBeVisible({
       timeout: 20000,
     })
     await page.getByRole('button', { name: '对话', exact: true }).click()
-    const panelAfterReload = page.getByRole('complementary', { name: 'AI 助手面板' })
+    panelAfterReload = page.getByRole('complementary', { name: 'AI 助手面板' })
     await expect(panelAfterReload).toBeVisible()
     await expect(panelAfterReload.locator('.ai-message.user').first()).toContainText(
       '请分析这份预算',
@@ -1117,7 +1141,9 @@ test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提�
     await expect(history.getByRole('listitem')).toHaveCount(2)
     await expect(history).not.toContainText('第二张脑图的对话')
     await closeHistory()
+  })
 
+  test('AI 助手 5/5：M2 写入提案、授权与整图', async () => {
     // M2：设置页默认五类「需确认」、限额 500 / 1000。
     await panelAfterReload.getByRole('button', { name: '模型设置', exact: true }).click()
     let m2Dialog = page.getByRole('dialog')
@@ -1244,10 +1270,7 @@ test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提�
     await panelAfterReload.getByRole('button', { name: '确认读取整图' }).click()
     await expect(anchorMarker('我的第一个脑图')).toBeVisible()
     await expect(anchorMarker('自动写入后的文字')).toHaveCount(0)
-  } finally {
-    await context.close()
-    await mock.close()
-  }
+  })
 })
 
 test('阶段1 P0：真实双浏览器同步、冲突提示与本机覆盖', async ({ browser }) => {
@@ -1619,7 +1642,25 @@ test('阶段2 P1：完整用量历史可查看、导出 CSV 并清理今天以�
     await panel.getByRole('button', { name: '模型设置', exact: true }).click()
     const dialog = page.getByRole('dialog')
     await expect(dialog.getByRole('heading', { name: 'AI 助手模型设置' })).toBeVisible()
-    await dialog.getByRole('button', { name: '查看完整用量历史', exact: true }).click()
+    const retention = dialog.getByRole('combobox', { name: '用量历史保留天数' })
+    await expect(retention).toContainText('180 天')
+    await chooseOption(page, retention, '30 天')
+    await dialog.getByRole('button', { name: '保存调用限额', exact: true }).click()
+    await expect
+      .poll(async () => {
+        const response = await context.request.get(`${base}/api/ai/settings`)
+        return ((await response.json()) as Record<string, any>).usageLimits.historyDays
+      })
+      .toBe(30)
+    await dialog.getByRole('button', { name: '关闭对话框' }).click()
+    await panel.getByRole('button', { name: '模型设置', exact: true }).click()
+    await expect(
+      page.getByRole('dialog').getByRole('combobox', { name: '用量历史保留天数' }),
+    ).toContainText('30 天')
+    await page
+      .getByRole('dialog')
+      .getByRole('button', { name: '查看完整用量历史', exact: true })
+      .click()
     await expect(
       dialog.getByText(
         `共 ${beforeUsage.total} 条记录，已显示 ${Math.min(50, beforeUsage.total)} 条。`,
@@ -1728,5 +1769,310 @@ test('AI 上下文确认块在底部显示主选区、额外分支与合计', as
     expect(order).toBe(true)
   } finally {
     await context.close()
+  }
+})
+
+test('阶段3 P2：提示音开关可关闭、刷新后保持，并可重新开启', async ({ browser }) => {
+  test.setTimeout(120000)
+  const mock = await startMockProvider()
+  const context = await browser.newContext()
+  try {
+    const login = await context.request.post(`${base}/auth/dev-login`, {
+      headers: { origin: base },
+      data: {},
+    })
+    expect(login.status()).toBe(200)
+    const session = (await (await context.request.get(`${base}/auth/session`)).json()) as {
+      csrf: string
+    }
+    const provider = await context.request.post(`${base}/api/ai/providers`, {
+      headers: { origin: base, 'X-CSRF-Token': session.csrf },
+      data: {
+        name: `提示音 E2E ${Date.now()}`,
+        baseUrl: mock.baseUrl,
+        apiKey: e2eApiKey,
+        defaultModel: 'mock-chat',
+        setDefault: true,
+      },
+    })
+    expect(provider.status()).toBe(201)
+
+    const page = await context.newPage()
+    await page.addInitScript(() => {
+      const anyWindow = window as any
+      anyWindow.__agentToneStarts = 0
+      const proto = anyWindow.OscillatorNode?.prototype
+      if (!proto) return
+      const originalStart = proto.start
+      proto.start = function (...args: unknown[]) {
+        anyWindow.__agentToneStarts += 1
+        return originalStart.apply(this, args)
+      }
+    })
+    await page.goto(base)
+    await expect(page.getByRole('button', { name: '已同步', exact: true })).toBeVisible({
+      timeout: 20000,
+    })
+    await page.getByRole('button', { name: '节点 想要探索的事', exact: true }).click()
+    await page.getByRole('button', { name: '对话', exact: true }).click()
+    const panel = page.getByRole('complementary', { name: 'AI 助手面板' })
+    await expect(panel).toBeVisible()
+
+    await panel.getByRole('button', { name: '模型设置', exact: true }).click()
+    let dialog = page.getByRole('dialog')
+    let soundToggle = dialog.getByRole('checkbox', { name: '回答完成后播放提示音' })
+    await expect(soundToggle).toBeChecked()
+    await soundToggle.uncheck()
+    expect(await page.evaluate(() => localStorage.getItem('mindme.ai.sound.v1'))).toBe('off')
+    await dialog.getByRole('button', { name: '关闭对话框' }).click()
+
+    const composer = panel.getByLabel('向AI 助手提问')
+    const assistantCount = await panel.locator('.ai-message.assistant').count()
+    await composer.fill('提示音关闭测试')
+    await composer.press('Enter')
+    await expect(panel.locator('.ai-message.assistant')).toHaveCount(assistantCount + 1, {
+      timeout: 15000,
+    })
+    await expect(panel.getByRole('button', { name: '停止生成', exact: true })).toHaveCount(0, {
+      timeout: 15000,
+    })
+    expect(await page.evaluate(() => (window as any).__agentToneStarts)).toBe(0)
+
+    await page.reload()
+    await expect(page.getByRole('button', { name: '已同步', exact: true })).toBeVisible({
+      timeout: 20000,
+    })
+    await page.getByRole('button', { name: '对话', exact: true }).click()
+    const panelAfterReload = page.getByRole('complementary', { name: 'AI 助手面板' })
+    await expect(panelAfterReload).toBeVisible()
+    await panelAfterReload.getByRole('button', { name: '模型设置', exact: true }).click()
+    dialog = page.getByRole('dialog')
+    soundToggle = dialog.getByRole('checkbox', { name: '回答完成后播放提示音' })
+    await expect(soundToggle).not.toBeChecked()
+    await soundToggle.check()
+    await dialog.getByRole('button', { name: '关闭对话框' }).click()
+
+    const composerAfterReload = panelAfterReload.getByLabel('向AI 助手提问')
+    const countAfterReload = await panelAfterReload.locator('.ai-message.assistant').count()
+    await composerAfterReload.fill('提示音开启测试')
+    await composerAfterReload.press('Enter')
+    await expect(panelAfterReload.locator('.ai-message.assistant')).toHaveCount(
+      countAfterReload + 1,
+      {
+        timeout: 15000,
+      },
+    )
+    await expect(
+      panelAfterReload.getByRole('button', { name: '停止生成', exact: true }),
+    ).toHaveCount(0, {
+      timeout: 15000,
+    })
+    await expect.poll(() => page.evaluate(() => (window as any).__agentToneStarts)).toBe(2)
+  } finally {
+    await context.close()
+    await mock.close()
+  }
+})
+
+test('阶段3 P2：大列表虚拟滚动', async ({ browser }) => {
+  test.setTimeout(120000)
+  const suffix = Date.now().toString().slice(-6)
+  const oldestTitle = `大列表最末对话-${suffix}`
+  const context = await browser.newContext()
+  try {
+    const login = await context.request.post(`${base}/auth/dev-login`, {
+      headers: { origin: base },
+      data: {},
+    })
+    expect(login.status()).toBe(200)
+    const page = await context.newPage()
+    await page.goto(base)
+    await expect(page.getByRole('button', { name: '已同步', exact: true })).toBeVisible({
+      timeout: 20000,
+    })
+    const mapId = await page.evaluate(() => {
+      const raw = localStorage.getItem('mindme.workspace.v1')
+      if (!raw) return null
+      const workspace = JSON.parse(raw) as any
+      return workspace.panes?.[workspace.activePaneId]?.mapId ?? null
+    })
+    expect(typeof mapId).toBe('string')
+    const session = (await (await context.request.get(`${base}/auth/session`)).json()) as {
+      csrf: string
+    }
+    const now = Date.now()
+    const saveConversation = async (id: string, title: string, updatedAt: number) => {
+      const response = await context.request.post(`${base}/api/ai/conversations/${id}/save`, {
+        headers: { origin: base, 'X-CSRF-Token': session.csrf },
+        data: {
+          title,
+          mapId,
+          mode: 'map',
+          draft: null,
+          messages: [],
+          createdAt: updatedAt,
+          updatedAt,
+          archivedAt: null,
+          baseRev: 0,
+        },
+      })
+      expect(response.status()).toBe(200)
+    }
+    for (let index = 0; index < 85; index++)
+      await saveConversation(
+        `virtual-many-${suffix}-${index}`,
+        `大列表对话 ${index}`,
+        now - index * 1000,
+      )
+    await saveConversation(`virtual-oldest-${suffix}`, oldestTitle, now - 400 * 86400000)
+
+    await page.reload()
+    await expect(page.getByRole('button', { name: '已同步', exact: true })).toBeVisible({
+      timeout: 20000,
+    })
+    await page.getByRole('button', { name: '对话', exact: true }).click()
+    const panel = page.getByRole('complementary', { name: 'AI 助手面板' })
+    await expect(panel).toBeVisible()
+    await panel.getByRole('button', { name: /切换历史对话/ }).click()
+    const manager = panel.getByRole('region', { name: '对话管理' })
+    await expect(manager).toBeVisible()
+    const list = manager.locator('.ai-conversation-manager-list')
+    const virtualList = manager.locator('.ai-conversation-history-list-virtual')
+    await expect(virtualList).toBeVisible()
+    const rendered = await manager.locator('.ai-conversation-history-row').count()
+    expect(rendered).toBeGreaterThan(0)
+    expect(rendered).toBeLessThan(40)
+    await expect(
+      manager.locator('.ai-conversation-history-main').filter({ hasText: oldestTitle }),
+    ).toHaveCount(0)
+    const firstSetSize = await manager
+      .locator('.ai-conversation-history-list-virtual > li[aria-setsize]')
+      .first()
+      .getAttribute('aria-setsize')
+    expect(Number(firstSetSize)).toBeGreaterThan(80)
+
+    await list.evaluate((element) => {
+      element.scrollTop = element.scrollHeight
+      element.dispatchEvent(new Event('scroll', { bubbles: true }))
+    })
+    const oldestMain = manager
+      .locator('.ai-conversation-history-main')
+      .filter({ hasText: oldestTitle })
+    await expect(oldestMain).toBeVisible({ timeout: 10000 })
+    expect(await manager.locator('.ai-conversation-history-row').count()).toBeLessThan(40)
+
+    const oldestRow = oldestMain.locator('xpath=..')
+    const more = oldestRow.getByRole('button', { name: `对话操作：${oldestTitle}`, exact: true })
+    await more.click()
+    const menu = manager.getByRole('menu')
+    await expect(menu).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(menu).toHaveCount(0)
+  } finally {
+    await context.close()
+  }
+})
+
+test('阶段3 P2：对话增量保存只上传新增消息，刷新后走增量同步', async ({ browser }) => {
+  test.setTimeout(120000)
+  const mock = await startMockProvider()
+  const context = await browser.newContext()
+  try {
+    const login = await context.request.post(`${base}/auth/dev-login`, {
+      headers: { origin: base },
+      data: {},
+    })
+    expect(login.status()).toBe(200)
+    const session = (await (await context.request.get(`${base}/auth/session`)).json()) as {
+      csrf: string
+    }
+    const provider = await context.request.post(`${base}/api/ai/providers`, {
+      headers: { origin: base, 'X-CSRF-Token': session.csrf },
+      data: {
+        name: `增量 E2E ${Date.now()}`,
+        baseUrl: mock.baseUrl,
+        apiKey: e2eApiKey,
+        defaultModel: 'mock-chat',
+        setDefault: true,
+      },
+    })
+    expect(provider.status()).toBe(201)
+
+    const page = await context.newPage()
+    const deltaBodies: any[] = []
+    const deltaPulls: string[] = []
+    page.on('request', (request) => {
+      const pathname = new URL(request.url()).pathname
+      if (request.method() === 'POST' && /^\/api\/ai\/conversations\/[^/]+\/delta$/.test(pathname))
+        deltaBodies.push(request.postDataJSON())
+      if (request.method() === 'GET' && pathname === '/api/ai/sync/delta')
+        deltaPulls.push(request.url())
+    })
+    await page.goto(base)
+    await expect(page.getByRole('button', { name: '已同步', exact: true })).toBeVisible({
+      timeout: 20000,
+    })
+    await page.getByRole('button', { name: '节点 想要探索的事', exact: true }).click()
+    await page.getByRole('button', { name: '对话', exact: true }).click()
+    const panel = page.getByRole('complementary', { name: 'AI 助手面板' })
+    await expect(panel).toBeVisible()
+    const composer = panel.getByLabel('向AI 助手提问')
+    const firstAssistant = await panel.locator('.ai-message.assistant').count()
+    await composer.fill('增量第一条')
+    await composer.press('Enter')
+    await expect(panel.locator('.ai-message.assistant')).toHaveCount(firstAssistant + 1, {
+      timeout: 15000,
+    })
+    await expect(panel.getByRole('button', { name: '停止生成', exact: true })).toHaveCount(0, {
+      timeout: 15000,
+    })
+    await expect
+      .poll(async () => {
+        const response = await context.request.get(`${base}/api/ai/sync?since=0`)
+        const body = (await response.json()) as Record<string, any>
+        return body.conversations.some((conversation: any) =>
+          conversation.messages?.some((message: any) => message.content === '增量第一条'),
+        )
+      })
+      .toBe(true)
+    await page.waitForTimeout(200)
+    deltaBodies.length = 0
+
+    const secondAssistant = await panel.locator('.ai-message.assistant').count()
+    await composer.fill('增量第二条')
+    await composer.press('Enter')
+    await expect(panel.locator('.ai-message.assistant')).toHaveCount(secondAssistant + 1, {
+      timeout: 15000,
+    })
+    await expect(panel.getByRole('button', { name: '停止生成', exact: true })).toHaveCount(0, {
+      timeout: 15000,
+    })
+    await expect.poll(() => deltaBodies.length).toBeGreaterThan(0)
+    const delta = deltaBodies[deltaBodies.length - 1]
+    const upserted = delta.upsertMessages as { content: string }[]
+    expect(upserted).toHaveLength(2)
+    expect(upserted.some((message) => message.content === '增量第一条')).toBe(false)
+    expect(upserted.some((message) => message.content === '增量第二条')).toBe(true)
+    await expect
+      .poll(async () => {
+        const response = await context.request.get(`${base}/api/ai/sync?since=0`)
+        const body = (await response.json()) as Record<string, any>
+        return JSON.stringify(
+          body.conversations.filter((conversation: any) =>
+            conversation.messages?.some((message: any) => message.content === '增量第二条'),
+          ),
+        )
+      })
+      .toContain('增量第二条')
+    deltaPulls.length = 0
+    await page.reload()
+    await expect(page.getByRole('button', { name: '已同步', exact: true })).toBeVisible({
+      timeout: 20000,
+    })
+    await page.getByRole('button', { name: '对话', exact: true }).click()
+    await expect.poll(() => deltaPulls.length).toBeGreaterThan(0)
+  } finally {
+    await context.close()
+    await mock.close()
   }
 })

@@ -4554,7 +4554,8 @@ button.primary:hover {
 .ai-settings-dialog .ai-provider-list,
 .ai-settings-dialog .ai-provider-form,
 .ai-settings-dialog .ai-write-settings,
-.ai-settings-dialog .ai-usage-settings {
+.ai-settings-dialog .ai-usage-settings,
+.ai-settings-dialog .ai-experience-settings {
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -4562,12 +4563,14 @@ button.primary:hover {
 .ai-settings-dialog .ai-provider-list h3,
 .ai-settings-dialog .ai-provider-form h3,
 .ai-settings-dialog .ai-write-settings h3,
-.ai-settings-dialog .ai-usage-settings h3 {
+.ai-settings-dialog .ai-usage-settings h3,
+.ai-settings-dialog .ai-experience-settings h3 {
   margin: 0;
   font-size: 13px;
 }
 .ai-settings-dialog .ai-write-settings,
-.ai-settings-dialog .ai-usage-settings {
+.ai-settings-dialog .ai-usage-settings,
+.ai-settings-dialog .ai-experience-settings {
   margin-top: 0;
   padding-top: 16px;
   border-top: 1px solid var(--line);
@@ -7189,4 +7192,57 @@ button.primary:hover {
     overflow: visible;
     padding-right: 0;
   }
+}
+
+.ai-settings-dialog .ai-experience-settings > p {
+  margin: 0;
+}
+
+/* 2026-12-25 对话管理虚拟滚动：仅大列表启用，行高与实测 DOM 一致。 */
+.ai-conversation-history-list.ai-conversation-history-list-virtual {
+  position: relative;
+  display: block;
+  flex: 0 0 auto;
+  width: 100%;
+  gap: 0;
+  padding: 0;
+  margin: 0;
+  overflow: visible;
+}
+.ai-conversation-history-list-virtual > li {
+  position: absolute;
+  left: 0;
+  right: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ai-conversation-history-list-virtual > li.ai-conversation-virtual-header {
+  pointer-events: none;
+}
+.ai-conversation-history-list-virtual > li.ai-conversation-virtual-header h4 {
+  height: 18px;
+  line-height: 18px;
+}
+.ai-conversation-history-list-virtual .ai-conversation-history-row {
+  height: 61px;
+}
+
+.ai-conversation-history-list-virtual .ai-conversation-history-menu,
+.ai-conversation-history-list-virtual .ai-conversation-row-delete {
+  position: absolute;
+  z-index: 6;
+  margin-top: 4px;
+  box-shadow: 0 3px 8px rgba(31, 58, 80, 0.12);
+}
+.ai-conversation-history-list-virtual .ai-conversation-history-menu {
+  left: auto;
+  right: 0;
+  width: max-content;
+  max-width: 100%;
+}
+.ai-conversation-history-list-virtual .ai-conversation-row-delete {
+  left: 0;
+  right: 0;
+  width: auto;
 }

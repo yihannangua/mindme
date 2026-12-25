@@ -1,6 +1,26 @@
 /** AI 助手回答完成的轻提示音：Web Audio 实时合成，无外部音频文件。 */
 
+export const AGENT_SOUND_PREFERENCE_KEY = 'mindme.ai.sound.v1'
+
 let sharedAudioContext: AudioContext | null = null
+
+/** 回答完成提示音是设备级偏好，默认开启；本地存储不可用时仍按开启处理。 */
+export function isAgentSoundEnabled(): boolean {
+  try {
+    return window.localStorage.getItem(AGENT_SOUND_PREFERENCE_KEY) !== 'off'
+  } catch {
+    return true
+  }
+}
+
+export function setAgentSoundEnabled(enabled: boolean): void {
+  try {
+    if (enabled) window.localStorage.removeItem(AGENT_SOUND_PREFERENCE_KEY)
+    else window.localStorage.setItem(AGENT_SOUND_PREFERENCE_KEY, 'off')
+  } catch {
+    // 浏览器禁用本地存储时只保留当前页面状态，不阻止对话。
+  }
+}
 
 function getAudioContext(): AudioContext | null {
   if (sharedAudioContext) return sharedAudioContext
@@ -18,6 +38,7 @@ function getAudioContext(): AudioContext | null {
 
 /** 在点击发送/按 Enter 的用户手势中先唤醒 AudioContext，避免回答完成时被自动播放策略拦截。 */
 export function primeAgentSound(): void {
+  if (!isAgentSoundEnabled()) return
   const context = getAudioContext()
   if (!context) return
   if (context.state === 'suspended') void context.resume().catch(() => undefined)
@@ -25,6 +46,7 @@ export function primeAgentSound(): void {
 
 /** 播放一声轻柔的双音「叮」。 */
 export function playAgentCompleteSound(): void {
+  if (!isAgentSoundEnabled()) return
   const context = getAudioContext()
   if (!context) return
   try {

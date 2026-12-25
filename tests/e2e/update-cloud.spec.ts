@@ -1,9 +1,9 @@
 import { expect, test } from '@playwright/test'
 
 const latestRelease = {
-  tag_name: 'v1.2.1',
-  name: 'v1.2.1 — 版本更新',
-  html_url: 'https://github.com/yihannangua/mindme/releases/tag/v1.2.1',
+  tag_name: 'v1.3.1',
+  name: 'v1.3.1 — 版本更新',
+  html_url: 'https://github.com/yihannangua/mindme/releases/tag/v1.3.1',
   published_at: '2026-12-18T00:00:00Z',
   draft: false,
   prerelease: false,
@@ -23,17 +23,17 @@ test('发现新版本时显示提示，打开部署指南并复制 Agent 部署�
   await page.goto('/')
   await expect(page.getByText('本地已保存', { exact: true })).toBeVisible()
   const notice = page.getByRole('button', {
-    name: '发现新版本 v1.2.1，查看更新方式',
+    name: '发现新版本 v1.3.1，查看更新方式',
     exact: true,
   })
   await expect(notice).toBeVisible()
   await notice.click()
   const dialog = page.getByRole('dialog')
   await expect(
-    dialog.getByRole('heading', { name: '发现新版本 v1.2.1', exact: true }),
+    dialog.getByRole('heading', { name: '发现新版本 v1.3.1', exact: true }),
   ).toBeVisible()
   await expect(
-    dialog.getByRole('link', { name: /在 GitHub 查看 v1\.2\.1 Release/ }),
+    dialog.getByRole('link', { name: /在 GitHub 查看 v1\.3\.1 Release/ }),
   ).toHaveAttribute('href', latestRelease.html_url)
   await expect(dialog.getByRole('tab', { name: '服务器部署', exact: true })).toHaveAttribute(
     'aria-selected',
@@ -46,12 +46,12 @@ test('发现新版本时显示提示，打开部署指南并复制 Agent 部署�
   await expect(dialog.getByText('npm run build:server', { exact: false })).toBeVisible()
   await dialog.getByRole('tab', { name: '交给 Agent', exact: true }).click()
   const prompt = dialog.getByLabel('Agent 部署指令')
-  await expect(prompt).toHaveValue(/v1\.2\.1/)
+  await expect(prompt).toHaveValue(/v1\.3\.1/)
   await expect(prompt).toHaveValue(/https:\/\/github\.com\/yihannangua\/mindme/)
   await expect(prompt).toHaveValue(/不要重置数据库/)
   await dialog.getByRole('button', { name: '复制部署指令', exact: true }).click()
   await expect(dialog.getByText('已复制部署指令')).toBeVisible()
-  await expect(page.getByLabel('当前版本 v1.2.0', { exact: true })).toBeVisible()
+  await expect(page.getByLabel('当前版本 v1.3.0', { exact: true })).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(dialog).toHaveCount(0)
 })
@@ -70,7 +70,7 @@ test('当前服务已部署新版本时优先提示刷新页面', async ({ page 
       contentType: 'application/json',
       body: JSON.stringify({
         ok: true,
-        version: '1.2.1',
+        version: '1.3.1',
         schemaVersion: 1,
         capabilities: { nodeStyleFields: true, agentReadonly: true },
         backend: 'node-sqlite',
@@ -80,9 +80,9 @@ test('当前服务已部署新版本时优先提示刷新页面', async ({ page 
   )
   await page.goto('/')
   await expect(page.getByText('本地已保存', { exact: true })).toBeVisible()
-  await page.getByRole('button', { name: '发现新版本 v1.2.1，查看更新方式', exact: true }).click()
+  await page.getByRole('button', { name: '发现新版本 v1.3.1，查看更新方式', exact: true }).click()
   const dialog = page.getByRole('dialog')
-  await expect(dialog.getByText('当前服务已部署 v1.2.1')).toBeVisible()
+  await expect(dialog.getByText('当前服务已部署 v1.3.1')).toBeVisible()
   await expect(dialog.getByRole('button', { name: '刷新页面', exact: true })).toBeVisible()
   await expect(dialog.getByRole('tab', { name: '服务器部署', exact: true })).toHaveCount(0)
 })
@@ -101,7 +101,7 @@ test('已部署新版本时点击刷新会保存并保留本地脑图数据', as
       contentType: 'application/json',
       body: JSON.stringify({
         ok: true,
-        version: '1.2.1',
+        version: '1.3.1',
         schemaVersion: 1,
         capabilities: { nodeStyleFields: true, agentReadonly: true },
         backend: 'node-sqlite',
@@ -115,7 +115,7 @@ test('已部署新版本时点击刷新会保存并保留本地脑图数据', as
   await page.getByLabel('编辑节点文字').fill('刷新前保存')
   await page.getByLabel('编辑节点文字').press('Enter')
   await expect(page.getByText('本地已保存', { exact: true })).toBeVisible()
-  await page.getByRole('button', { name: '发现新版本 v1.2.1，查看更新方式', exact: true }).click()
+  await page.getByRole('button', { name: '发现新版本 v1.3.1，查看更新方式', exact: true }).click()
   const dialog = page.getByRole('dialog')
   const loaded = page.waitForEvent('load')
   await dialog.getByRole('button', { name: '刷新页面', exact: true }).click()
@@ -130,8 +130,8 @@ test('当前版本与 GitHub 最新版本相同时不显示更新提示', async 
       contentType: 'application/json',
       body: JSON.stringify({
         ...latestRelease,
-        tag_name: 'v1.2.0',
-        html_url: 'https://github.com/yihannangua/mindme/releases/tag/v1.2.0',
+        tag_name: 'v1.3.0',
+        html_url: 'https://github.com/yihannangua/mindme/releases/tag/v1.3.0',
       }),
     }),
   )
@@ -155,18 +155,18 @@ test('账号与同步弹窗显示当前和最新版本，可手动检测并查�
   await page.getByRole('button', { name: '账号与同步', exact: true }).click()
   const dialog = page.getByRole('dialog')
   await expect(dialog.getByRole('heading', { name: '版本更新', exact: true })).toBeVisible()
-  await expect(dialog.getByText('v1.2.0', { exact: true })).toBeVisible()
-  await expect(dialog.getByText('发现新版本 v1.2.1', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('v1.3.0', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('发现新版本 v1.3.1', { exact: true })).toBeVisible()
   await expect(dialog.getByRole('button', { name: '查看更新方式', exact: true })).toBeVisible()
   const detect = dialog.getByRole('button', { name: '检测新版本', exact: true })
   await expect(detect).toBeEnabled()
   const before = requests
   await detect.click()
   await expect.poll(() => requests).toBeGreaterThan(before)
-  await expect(dialog.getByText('发现新版本 v1.2.1', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('发现新版本 v1.3.1', { exact: true })).toBeVisible()
   await dialog.getByRole('button', { name: '查看更新方式', exact: true }).click()
   await expect(
-    page.getByRole('dialog').getByRole('heading', { name: '发现新版本 v1.2.1', exact: true }),
+    page.getByRole('dialog').getByRole('heading', { name: '发现新版本 v1.3.1', exact: true }),
   ).toBeVisible()
 })
 
@@ -179,9 +179,9 @@ test('手动检测会绕过新鲜缓存立即探测，并在发现新版本后�
         repository: 'yihannangua/mindme',
         release: {
           repository: 'yihannangua/mindme',
-          version: '1.2.0',
-          tag: 'v1.2.0',
-          url: 'https://github.com/yihannangua/mindme/releases/tag/v1.2.0',
+          version: '1.3.0',
+          tag: 'v1.3.0',
+          url: 'https://github.com/yihannangua/mindme/releases/tag/v1.3.0',
         },
         checkedAt: Date.now(),
       }),
@@ -199,14 +199,14 @@ test('手动检测会绕过新鲜缓存立即探测，并在发现新版本后�
   await expect(page.getByText('本地已保存', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: '账号与同步', exact: true }).click()
   const dialog = page.getByRole('dialog')
-  await expect(dialog.getByText('已是最新版本 v1.2.0', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('已是最新版本 v1.3.0', { exact: true })).toBeVisible()
   expect(requests).toBe(0)
   await dialog.getByRole('button', { name: '检测新版本', exact: true }).click()
   await expect.poll(() => requests).toBe(1)
-  await expect(dialog.getByText('发现新版本 v1.2.1', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('发现新版本 v1.3.1', { exact: true })).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(
-    page.getByRole('button', { name: '发现新版本 v1.2.1，查看更新方式', exact: true }),
+    page.getByRole('button', { name: '发现新版本 v1.3.1，查看更新方式', exact: true }),
   ).toBeVisible()
 })
 
@@ -244,7 +244,7 @@ test('关闭自动检测后刷新不自动请求，设置持久化且手动检�
   await expect(reloaded.getByText('尚未检测', { exact: true })).toBeVisible()
   await reloaded.getByRole('button', { name: '检测新版本', exact: true }).click()
   await expect.poll(() => requests).toBe(before + 1)
-  await expect(reloaded.getByText('发现新版本 v1.2.1', { exact: true })).toBeVisible()
+  await expect(reloaded.getByText('发现新版本 v1.3.1', { exact: true })).toBeVisible()
   await reloaded.getByRole('switch', { name: '自动检测新版本' }).check()
   await expect
     .poll(() => page.evaluate(() => localStorage.getItem('mindme.update.settings.v1')))
