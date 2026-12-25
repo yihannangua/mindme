@@ -153,6 +153,14 @@ export class AiHttp {
           return json({ error: 'since 必须是非负整数', code: 'AI_INVALID_REQUEST' }, 400)
         return json(this.service.syncConversations(since))
       }
+      if (pathname === '/api/ai/sync/delta') {
+        if (request.method !== 'GET') return json({ error: '请求方法不支持' }, 405)
+        const raw = new URL(request.url).searchParams.get('since') ?? '0'
+        const since = Number(raw)
+        if (!Number.isSafeInteger(since) || since < 0)
+          return json({ error: 'since 必须是非负整数', code: 'AI_INVALID_REQUEST' }, 400)
+        return json(this.service.syncConversationDeltas(since))
+      }
       const conversationSave = pathname.match(/^\/api\/ai\/conversations\/([^/]+)\/save$/)
       if (conversationSave) {
         if (request.method !== 'POST') return json({ error: '请求方法不支持' }, 405)
@@ -160,6 +168,14 @@ export class AiHttp {
           return json({ error: '对话标识不合法', code: 'AI_INVALID_REQUEST' }, 400)
         const body = await this.body(request, MAX_TURN_BODY)
         return json(this.service.saveConversation(conversationSave[1], body))
+      }
+      const conversationDelta = pathname.match(/^\/api\/ai\/conversations\/([^/]+)\/delta$/)
+      if (conversationDelta) {
+        if (request.method !== 'POST') return json({ error: '请求方法不支持' }, 405)
+        if (!idPattern.test(conversationDelta[1]))
+          return json({ error: '对话标识不合法', code: 'AI_INVALID_REQUEST' }, 400)
+        const body = await this.body(request, MAX_TURN_BODY)
+        return json(this.service.saveConversationDelta(conversationDelta[1], body))
       }
       const conversationDelete = pathname.match(/^\/api\/ai\/conversations\/([^/]+)\/delete$/)
       if (conversationDelete) {

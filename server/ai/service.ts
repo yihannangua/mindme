@@ -18,6 +18,8 @@ import {
   type AiContextEvent,
   type AiContextPreview,
   type AiConversationMessage,
+  type AiConversationDeltaResponse,
+  type AiConversationSyncDeltaResponse,
   type AiConversationSyncResponse,
   type AiConversationView,
   type AiContextSelection,
@@ -1682,6 +1684,47 @@ export class AiService {
     const input = readConversationPayload(id, body, Date.now())
     try {
       return { conversation: this.conversationStore.save(input, baseRev) }
+    } catch (error) {
+      if (error instanceof AiConversationConflict)
+        throw new AiApiError(
+          error.code === 'deleted' ? 'AI_CONVERSATION_DELETED' : 'AI_CONVERSATION_CONFLICT',
+          error.message,
+          409,
+          error.current ? { conversation: error.current } : {},
+        )
+      throw error
+    }
+  }
+
+  syncConversationDeltas(since: number): AiConversationSyncDeltaResponse {
+    if (!Number.isSafeInteger(since) || since < 0)
+      throw new AiApiError('AI_INVALID_REQUEST', 'since 必须是非负整数')
+    return this.conversationStore.syncDeltas(since)
+  }
+
+  saveConversationDelta(id: string, rawBody: unknown): AiConversationDeltaResponse {
+    if (!idPattern.test(id)) throw new AiApiError('AI_INVALID_REQUEST', '对话标识不合法')
+    const body = requireRecord(rawBody)
+    const baseRev = body.baseRev
+    if (typeof baseRev !== 'number' || !Number.isSafeInteger(baseRev) || baseRev < 0)
+      throw new AiApiError('AI_INVALID_REQUEST', 'baseRev 必须是非负整数')
+    const now = Date.now()
+    const input = readConversationPayload(id, { ...body, messages: [] }, now)
+    if (
+      !Array.isArray(body.upsertMessages) ||
+      body.upsertMessages.length > AI_CONVERSATION_MAX_MESSAGES
+    )
+      throw new AiApiError(
+        'AI_INVALID_REQUEST',
+        `upsertMessages 必须是长度 0–${AI_CONVERSATION_MAX_MESSAGES} 的数组`,
+      )
+    const upsertMessages = body.upsertMessages.map((message, index) =>
+      readConversationMessage(message, index, now),
+    )
+    if (new Set(upsertMessages.map((message) => message.id)).size !== upsertMessages.length)
+      throw new AiApiError('AI_INVALID_REQUEST', '对话消息标识不能重复')
+    try {
+      return this.conversationStore.saveDelta(input, baseRev, upsertMessages)
     } catch (error) {
       if (error instanceof AiConversationConflict)
         throw new AiApiError(

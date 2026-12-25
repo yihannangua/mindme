@@ -302,6 +302,38 @@ export interface AiConversationSyncResponse {
   conversations: AiConversationView[]
 }
 
+/** 对话的轻量元数据：增量同步/保存时不携带完整消息。 */
+export type AiConversationMetaView = Omit<AiConversationView, 'messages'>
+
+/** `syncDeltas` 的条目：full=true 时 messages 是整份消息，否则只包含 rev 之后变化的消息。 */
+export interface AiConversationSyncDeltaItem extends AiConversationMetaView {
+  full: boolean
+  messages: AiConversationMessage[]
+}
+
+export interface AiConversationSyncDeltaResponse {
+  rev: number
+  conversations: AiConversationSyncDeltaItem[]
+}
+
+/** 只提交变化消息；删除/重排/新建仍走完整快照保存。 */
+export interface AiConversationDeltaRequest {
+  baseRev: number
+  title: string
+  mapId: string | null
+  mode: 'map' | 'independent'
+  draft: AiContextSelection | null
+  createdAt: number
+  updatedAt: number
+  archivedAt: number | null
+  upsertMessages: AiConversationMessage[]
+}
+
+export interface AiConversationDeltaResponse {
+  conversation: AiConversationMetaView
+  messages: AiConversationMessage[]
+}
+
 export interface AiUsageLimits {
   dailyCalls: number
   maxOutputTokens: number

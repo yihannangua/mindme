@@ -1991,3 +1991,107 @@ test('阶段3 P2：大列表虚拟滚动与对话操作菜单键盘', async ({ b
     await context.close()
   }
 })
+
+test('阶段3 P2：对话增量保存只上传新增消息，刷新后走增量同步', async ({ browser }) => {
+  test.setTimeout(120000)
+  const mock = await startMockProvider()
+  const context = await browser.newContext()
+  try {
+    const login = await context.request.post(`${base}/auth/dev-login`, {
+      headers: { origin: base },
+      data: {},
+    })
+    expect(login.status()).toBe(200)
+    const session = (await (await context.request.get(`${base}/auth/session`)).json()) as {
+      csrf: string
+    }
+    const provider = await context.request.post(`${base}/api/ai/providers`, {
+      headers: { origin: base, 'X-CSRF-Token': session.csrf },
+      data: {
+        name: `增量 E2E ${Date.now()}`,
+        baseUrl: mock.baseUrl,
+        apiKey: e2eApiKey,
+        defaultModel: 'mock-chat',
+        setDefault: true,
+      },
+    })
+    expect(provider.status()).toBe(201)
+
+    const page = await context.newPage()
+    const deltaBodies: any[] = []
+    const deltaPulls: string[] = []
+    page.on('request', (request) => {
+      const pathname = new URL(request.url()).pathname
+      if (request.method() === 'POST' && /^\/api\/ai\/conversations\/[^/]+\/delta$/.test(pathname))
+        deltaBodies.push(request.postDataJSON())
+      if (request.method() === 'GET' && pathname === '/api/ai/sync/delta')
+        deltaPulls.push(request.url())
+    })
+    await page.goto(base)
+    await expect(page.getByRole('button', { name: '已同步', exact: true })).toBeVisible({
+      timeout: 20000,
+    })
+    await page.getByRole('button', { name: '节点 想要探索的事', exact: true }).click()
+    await page.getByRole('button', { name: '对话', exact: true }).click()
+    const panel = page.getByRole('complementary', { name: 'AI 助手面板' })
+    await expect(panel).toBeVisible()
+    const composer = panel.getByLabel('向AI 助手提问')
+    const firstAssistant = await panel.locator('.ai-message.assistant').count()
+    await composer.fill('增量第一条')
+    await composer.press('Enter')
+    await expect(panel.locator('.ai-message.assistant')).toHaveCount(firstAssistant + 1, {
+      timeout: 15000,
+    })
+    await expect(panel.getByRole('button', { name: '停止生成', exact: true })).toHaveCount(0, {
+      timeout: 15000,
+    })
+    await expect
+      .poll(async () => {
+        const response = await context.request.get(`${base}/api/ai/sync?since=0`)
+        const body = (await response.json()) as Record<string, any>
+        return body.conversations.some((conversation: any) =>
+          conversation.messages?.some((message: any) => message.content === '增量第一条'),
+        )
+      })
+      .toBe(true)
+    await page.waitForTimeout(200)
+    deltaBodies.length = 0
+
+    const secondAssistant = await panel.locator('.ai-message.assistant').count()
+    await composer.fill('增量第二条')
+    await composer.press('Enter')
+    await expect(panel.locator('.ai-message.assistant')).toHaveCount(secondAssistant + 1, {
+      timeout: 15000,
+    })
+    await expect(panel.getByRole('button', { name: '停止生成', exact: true })).toHaveCount(0, {
+      timeout: 15000,
+    })
+    await expect.poll(() => deltaBodies.length).toBeGreaterThan(0)
+    const delta = deltaBodies[deltaBodies.length - 1]
+    const upserted = delta.upsertMessages as { content: string }[]
+    expect(upserted).toHaveLength(2)
+    expect(upserted.some((message) => message.content === '增量第一条')).toBe(false)
+    expect(upserted.some((message) => message.content === '增量第二条')).toBe(true)
+    await expect
+      .poll(async () => {
+        const response = await context.request.get(`${base}/api/ai/sync?since=0`)
+        const body = (await response.json()) as Record<string, any>
+        return JSON.stringify(
+          body.conversations.filter((conversation: any) =>
+            conversation.messages?.some((message: any) => message.content === '增量第二条'),
+          ),
+        )
+      })
+      .toContain('增量第二条')
+    deltaPulls.length = 0
+    await page.reload()
+    await expect(page.getByRole('button', { name: '已同步', exact: true })).toBeVisible({
+      timeout: 20000,
+    })
+    await page.getByRole('button', { name: '对话', exact: true }).click()
+    await expect.poll(() => deltaPulls.length).toBeGreaterThan(0)
+  } finally {
+    await context.close()
+    await mock.close()
+  }
+})

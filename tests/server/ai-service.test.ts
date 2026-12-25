@@ -2086,6 +2086,141 @@ describe('AI 助手上下文预览与流式问答', () => {
     expect(((await revive.json()) as Record<string, any>).code).toBe('AI_CONVERSATION_DELETED')
   })
 
+  it('阶段3 P2 对话增量：delta 只回变化消息，冲突回退，全量保存 full 重置', async () => {
+    const { post, auth, request } = await ready()
+    const id = 'conv-m3-delta'
+    const initial = {
+      id,
+      title: '增量同步对话',
+      mapId: null,
+      mode: 'independent',
+      draft: null,
+      messages: [
+        { id: 'u-delta-1', role: 'user', content: '第一问', status: 'complete', createdAt: 1 },
+        { id: 'a-delta-1', role: 'assistant', content: '第一答', status: 'complete', createdAt: 2 },
+      ],
+      createdAt: 1,
+      updatedAt: 1,
+      archivedAt: null,
+      deletedAt: null,
+      rev: 0,
+    }
+    const initialResponse = await post(
+      `/api/ai/conversations/${id}/save`,
+      { ...initial, baseRev: 0 },
+      auth.cookie,
+      auth.csrf,
+    )
+    expect(initialResponse.status).toBe(200)
+    const rev1 = ((await initialResponse.json()) as Record<string, any>).conversation.rev as number
+    const getDelta = async (since: number) =>
+      (await (
+        await request(`/api/ai/sync/delta?since=${since}`, { headers: { cookie: auth.cookie } })
+      ).json()) as Record<string, any>
+    const delta = (body: Record<string, unknown>) =>
+      post(`/api/ai/conversations/${id}/delta`, body, auth.cookie, auth.csrf)
+
+    expect((await getDelta(rev1)).conversations).toEqual([])
+
+    const appended = await delta({
+      baseRev: rev1,
+      title: '增量同步对话',
+      mapId: null,
+      mode: 'independent',
+      draft: null,
+      createdAt: 1,
+      updatedAt: 2,
+      archivedAt: null,
+      upsertMessages: [
+        { id: 'a-delta-2', role: 'assistant', content: '第二答', status: 'complete', createdAt: 3 },
+      ],
+    })
+    expect(appended.status).toBe(200)
+    const appendedBody = (await appended.json()) as Record<string, any>
+    expect(appendedBody.conversation.messages).toBeUndefined()
+    expect(appendedBody.conversation.rev).toBeGreaterThan(rev1)
+    expect(appendedBody.messages.map((message: any) => message.id)).toEqual(['a-delta-2'])
+    expect(appendedBody.messages[0].seq).toBe(2)
+    const rev2 = appendedBody.conversation.rev as number
+
+    const appendDelta = await getDelta(rev1)
+    const appendItem = appendDelta.conversations.find((item: any) => item.id === id)
+    expect(appendItem.full).toBe(false)
+    expect(appendItem.messages.map((message: any) => message.id)).toEqual(['a-delta-2'])
+    expect(JSON.stringify(appendItem)).not.toContain('u-delta-1')
+
+    const edited = await delta({
+      baseRev: rev2,
+      title: '增量同步对话（已改名）',
+      mapId: null,
+      mode: 'independent',
+      draft: null,
+      createdAt: 1,
+      updatedAt: 4,
+      archivedAt: null,
+      upsertMessages: [
+        {
+          id: 'a-delta-1',
+          role: 'assistant',
+          content: '第一答（已修订）',
+          status: 'complete',
+          createdAt: 2,
+        },
+      ],
+    })
+    expect(edited.status).toBe(200)
+    const editedBody = (await edited.json()) as Record<string, any>
+    const rev3 = editedBody.conversation.rev as number
+    expect(editedBody.messages[0].seq).toBe(1)
+    const editedDelta = await getDelta(rev2)
+    const editedItem = editedDelta.conversations.find((item: any) => item.id === id)
+    expect(editedItem.full).toBe(false)
+    expect(editedItem.title).toBe('增量同步对话（已改名）')
+    expect(editedItem.messages.map((message: any) => message.id)).toEqual(['a-delta-1'])
+
+    const stale = await delta({
+      baseRev: rev1,
+      title: '旧基线',
+      mapId: null,
+      mode: 'independent',
+      draft: null,
+      createdAt: 1,
+      updatedAt: 5,
+      archivedAt: null,
+      upsertMessages: [],
+    })
+    expect(stale.status).toBe(409)
+    const staleBody = (await stale.json()) as Record<string, any>
+    expect(staleBody.code).toBe('AI_CONVERSATION_CONFLICT')
+    expect(staleBody.conversation.messages).toHaveLength(3)
+
+    const full = await post(
+      `/api/ai/conversations/${id}/save`,
+      {
+        ...initial,
+        title: '全量重置对话',
+        updatedAt: 6,
+        archivedAt: null,
+        messages: [initial.messages[0], { ...initial.messages[1], content: '第一答（已修订）' }],
+        baseRev: rev3,
+      },
+      auth.cookie,
+      auth.csrf,
+    )
+    expect(full.status).toBe(200)
+    const rev4 = ((await full.json()) as Record<string, any>).conversation.rev as number
+    const afterFull = await getDelta(rev3)
+    const resetItem = afterFull.conversations.find((item: any) => item.id === id)
+    expect(resetItem.full).toBe(true)
+    expect(resetItem.messages.map((message: any) => message.id)).toEqual(['u-delta-1', 'a-delta-1'])
+
+    const oldFull = (await (
+      await request('/api/ai/sync?since=0', { headers: { cookie: auth.cookie } })
+    ).json()) as Record<string, any>
+    expect(oldFull.conversations.find((item: any) => item.id === id).messages).toHaveLength(2)
+    expect(rev4).toBeGreaterThan(rev3)
+  })
+
   it('M3 归档与固定：archivedAt/pinned 往返同步；归档后拒绝发送，恢复后可继续', async () => {
     const { post, auth, request, seeded, providerId } = await ready()
     const id = 'conv-m3-archive'

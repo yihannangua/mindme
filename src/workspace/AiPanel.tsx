@@ -20,6 +20,8 @@ import {
   type AiConversationMessage,
   type AiConversationView,
   type AiContextSelection,
+  type AiConversationDeltaRequest,
+  type AiConversationSyncDeltaItem,
   type AiProposalView,
   type AiProviderView,
   type AiSettingsView,
@@ -32,8 +34,10 @@ import {
   getAiSettings,
   previewAiContext,
   deleteAiConversation,
+  saveAiConversationDelta,
   saveAiConversation,
   streamAiTurn,
+  syncAiConversationDeltas,
   syncAiConversations,
 } from '../ai/client'
 import { appStore } from '../app/store'
@@ -176,6 +180,58 @@ function conversationDateGroup(at: number): string {
 function conversationSignature(conversation: AiConversation): string {
   const { rev: _rev, ...rest } = conversation
   return JSON.stringify(rest)
+}
+
+function conversationMessageContent(message: AiConversationMessage): string {
+  const { seq: _seq, ...rest } = message
+  return JSON.stringify(rest)
+}
+
+/**
+ * 仅当消息没有删除/重排、且新消息都在末尾时返回增量请求。
+ * 新建、压缩替换摘要、删除等会返回 null，调用方回退完整快照保存。
+ */
+function buildConversationDelta(
+  previous: AiConversation | undefined,
+  current: AiConversation,
+): AiConversationDeltaRequest | null {
+  if (!previous || previous.deletedAt !== null || current.deletedAt !== null) return null
+  if (previous.rev !== current.rev) return null
+  const previousIds = previous.messages.map((message) => message.id)
+  const currentIds = current.messages.map((message) => message.id)
+  if (currentIds.length < previousIds.length) return null
+  if (previousIds.some((id, index) => currentIds[index] !== id)) return null
+  const beforeById = new Map(previous.messages.map((message) => [message.id, message]))
+  const upsertMessages = current.messages.filter((message) => {
+    const before = beforeById.get(message.id)
+    return !before || conversationMessageContent(before) !== conversationMessageContent(message)
+  })
+  return {
+    baseRev: current.rev,
+    title: current.title,
+    mapId: current.mapId,
+    mode: current.mode,
+    draft: current.draft,
+    createdAt: current.createdAt,
+    updatedAt: current.updatedAt,
+    archivedAt: current.archivedAt,
+    upsertMessages,
+  }
+}
+
+function applyConversationSyncDelta(
+  current: AiConversation | undefined,
+  delta: AiConversationSyncDeltaItem,
+): AiConversation {
+  const { full, messages: changedMessages, ...meta } = delta
+  if (full || !current || delta.deletedAt !== null)
+    return normalizeLoadedConversation({ ...meta, messages: changedMessages })
+  const byId = new Map(current.messages.map((message) => [message.id, message]))
+  for (const message of changedMessages) byId.set(message.id, message)
+  const messages = [...byId.values()].sort(
+    (left, right) => (left.seq ?? Number.MAX_SAFE_INTEGER) - (right.seq ?? Number.MAX_SAFE_INTEGER),
+  )
+  return normalizeLoadedConversation({ ...current, ...meta, messages })
 }
 
 /** 持久化读取时把上次中断留下的 streaming 标记改为 interrupted，避免刷新后一直显示生成中。 */
@@ -567,6 +623,7 @@ export function AiPanel({
   const copyTimer = useRef<number | null>(null)
   const conversationsRef = useRef<AiConversation[]>([])
   const lastSyncedSignatures = useRef(new Map<string, string>())
+  const lastSyncedConversationsRef = useRef(new Map<string, AiConversation>())
   const aiSyncRev = useRef(0)
   const aiSyncInFlight = useRef(false)
   const conversationConflictRef = useRef(false)
@@ -691,14 +748,36 @@ export function AiPanel({
   const pullConversations = async (forceFull = false) => {
     if (!authenticated) return
     try {
+      if (!forceFull && aiSyncRev.current > 0) {
+        const sync = await syncAiConversationDeltas(aiSyncRev.current)
+        if (conversationConflictRef.current) return
+        aiSyncRev.current = sync.rev
+        for (const item of sync.conversations) {
+          const merged = applyConversationSyncDelta(
+            conversationsRef.current.find((conversation) => conversation.id === item.id),
+            item,
+          )
+          lastSyncedSignatures.current.set(item.id, conversationSignature(merged))
+          lastSyncedConversationsRef.current.set(item.id, merged)
+        }
+        if (sync.conversations.length)
+          setConversations((current) => {
+            const next = new Map(current.map((conversation) => [conversation.id, conversation]))
+            for (const item of sync.conversations)
+              next.set(item.id, applyConversationSyncDelta(next.get(item.id), item))
+            return [...next.values()]
+          })
+        await appStore.getAiDatabase()?.setAiMeta('lastSyncRev', sync.rev)
+        return
+      }
       const sync = await syncAiConversations(forceFull ? 0 : aiSyncRev.current)
       if (conversationConflictRef.current) return
       aiSyncRev.current = sync.rev
-      for (const conversation of sync.conversations)
-        lastSyncedSignatures.current.set(
-          conversation.id,
-          conversationSignature(normalizeLoadedConversation(conversation)),
-        )
+      for (const conversation of sync.conversations) {
+        const normalized = normalizeLoadedConversation(conversation)
+        lastSyncedSignatures.current.set(conversation.id, conversationSignature(normalized))
+        lastSyncedConversationsRef.current.set(conversation.id, normalized)
+      }
       if (sync.conversations.length)
         setConversations((current) => {
           const next = new Map(current.map((conversation) => [conversation.id, conversation]))
@@ -751,13 +830,15 @@ export function AiPanel({
         }
       }
       if (cancelled) return
+      const syncedLocal = local.filter(
+        (conversation) =>
+          serverConversationIds === null || serverConversationIds.has(conversation.id),
+      )
       lastSyncedSignatures.current = new Map(
-        local
-          .filter(
-            (conversation) =>
-              serverConversationIds === null || serverConversationIds.has(conversation.id),
-          )
-          .map((conversation) => [conversation.id, conversationSignature(conversation)]),
+        syncedLocal.map((conversation) => [conversation.id, conversationSignature(conversation)]),
+      )
+      lastSyncedConversationsRef.current = new Map(
+        syncedLocal.map((conversation) => [conversation.id, conversation]),
       )
       conversationsRef.current = local
       setConversations(local)
@@ -801,22 +882,43 @@ export function AiPanel({
         try {
           for (const conversation of dirty) {
             try {
-              const result = await saveAiConversation(csrf, conversation, conversation.rev)
+              const delta = buildConversationDelta(
+                lastSyncedConversationsRef.current.get(conversation.id),
+                conversation,
+              )
+              let savedConversation: AiConversation
+              if (delta) {
+                const result = await saveAiConversationDelta(csrf, conversation.id, delta)
+                const changedMessages = new Map(
+                  result.messages.map((message) => [message.id, message]),
+                )
+                savedConversation = {
+                  ...conversation,
+                  ...result.conversation,
+                  messages: conversation.messages.map(
+                    (message) => changedMessages.get(message.id) ?? message,
+                  ),
+                }
+              } else {
+                savedConversation = (await saveAiConversation(csrf, conversation, conversation.rev))
+                  .conversation
+              }
               const sentSignature = conversationSignature(conversation)
               lastSyncedSignatures.current.set(
                 conversation.id,
-                conversationSignature(result.conversation),
+                conversationSignature(savedConversation),
               )
+              lastSyncedConversationsRef.current.set(conversation.id, savedConversation)
               // 保存往返期间本地可能又有新消息（例如刚流式到的提案）；只有本地没变才用响应覆盖。
               setConversations((current) =>
                 current.map((item) =>
                   item.id === conversation.id && conversationSignature(item) === sentSignature
-                    ? result.conversation
+                    ? savedConversation
                     : item,
                 ),
               )
-              if (result.conversation.rev > aiSyncRev.current) {
-                aiSyncRev.current = result.conversation.rev
+              if (savedConversation.rev > aiSyncRev.current) {
+                aiSyncRev.current = savedConversation.rev
                 await appStore.getAiDatabase()?.setAiMeta('lastSyncRev', aiSyncRev.current)
               }
             } catch (error) {
@@ -1463,6 +1565,7 @@ export function AiPanel({
       }
       if (!result) return
       lastSyncedSignatures.current.set(id, conversationSignature(result.conversation))
+      lastSyncedConversationsRef.current.set(id, result.conversation)
       setConversations((current) =>
         current.map((conversation) =>
           conversation.id === id ? result!.conversation : conversation,
@@ -1491,6 +1594,7 @@ export function AiPanel({
     setConflictBusy(true)
     const server = conversationConflict.server
     lastSyncedSignatures.current.set(server.id, conversationSignature(server))
+    lastSyncedConversationsRef.current.set(server.id, server)
     setConversations((current) =>
       current.map((conversation) => (conversation.id === server.id ? server : conversation)),
     )
@@ -1517,6 +1621,7 @@ export function AiPanel({
       const result = await saveAiConversation(csrf, local, conversationConflict.server.rev)
       const sentSignature = conversationSignature(local)
       lastSyncedSignatures.current.set(id, conversationSignature(result.conversation))
+      lastSyncedConversationsRef.current.set(id, result.conversation)
       setConversations((current) =>
         current.map((conversation) =>
           conversation.id === id && conversationSignature(conversation) === sentSignature
