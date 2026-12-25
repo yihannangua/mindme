@@ -198,19 +198,30 @@ async function startMockProvider() {
   }
 }
 
-test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提案/授权、停止、对话与刷新丢失', async ({
-  browser,
-}) => {
-  const mock = await startMockProvider()
-  const context = await browser.newContext()
-  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
-  try {
+test.describe.serial('AI 助手 M1–M3 核心流程（拆分场景）', () => {
+  let mock: Awaited<ReturnType<typeof startMockProvider>>
+  let context: BrowserContext
+  let page: Page
+  let panel: Locator
+  let node: Locator
+  let dialog: Locator
+  let trigger: Locator
+  let composer: Locator
+  let chat: MockRequest
+  let pngBase64: string
+  let panelAfterReload: Locator
+  let anchorMarker: (name: string) => Locator
+
+  test.beforeAll(async ({ browser }) => {
+    mock = await startMockProvider()
+    context = await browser.newContext()
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'])
     const login = await context.request.post(`${base}/auth/dev-login`, {
       headers: { origin: base },
       data: {},
     })
     expect(login.status()).toBe(200)
-    const page = await context.newPage()
+    page = await context.newPage()
     await page.addInitScript(() => {
       const anyWindow = window as any
       anyWindow.__agentToneStarts = 0
@@ -227,7 +238,14 @@ test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提�
       timeout: 20000,
     })
     expect(await page.evaluate(() => (window as any).__agentToneStarts)).toBe(0)
+  })
 
+  test.afterAll(async () => {
+    await context.close()
+    await mock.close()
+  })
+
+  test('AI 助手 1/5：上下文选区、面板布局与宽度', async () => {
     // 无选区时点「对话」：默认以当前脑图的根节点为选区（根节点及其全部子节点）。
     await page.getByRole('button', { name: '节点 想要探索的事', exact: true }).click()
     await page.keyboard.press('Escape')
@@ -244,7 +262,7 @@ test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提�
     await expect(rootDefaultPanel).toBeHidden()
 
     // 准备一个带子节点的选区。
-    const node = page.getByRole('button', { name: '节点 想要探索的事', exact: true })
+    node = page.getByRole('button', { name: '节点 想要探索的事', exact: true })
     await expect(node).toBeVisible()
     await node.click()
     await page.keyboard.press('Tab')
@@ -270,7 +288,7 @@ test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提�
     // 左侧栏底部入口打开面板，并明确显示上下文来自所选节点及子树。
     const layoutBeforeOpen = await page.locator('.layout').boundingBox()
     await page.getByRole('button', { name: 'AI 助手', exact: true }).click()
-    const panel = page.getByRole('complementary', { name: 'AI 助手面板' })
+    panel = page.getByRole('complementary', { name: 'AI 助手面板' })
     await expect(panel).toBeVisible()
     await expect(panel.locator('.ai-panel-head h2')).toHaveText('AI 助手')
     const layoutAfterOpen = await page.locator('.layout').boundingBox()
@@ -293,7 +311,7 @@ test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提�
     await expect(panel.getByRole('button', { name: '父级', exact: true })).toBeVisible()
     await expect(panel.getByRole('button', { name: '整图', exact: true })).toBeVisible()
     await expect(panel.getByText(/真正发送的节点与正文/)).toHaveCount(0)
-    const anchorMarker = (name: string) =>
+    anchorMarker = (name: string) =>
       page.getByRole('button', { name: `节点 ${name}`, exact: true }).locator('.node-ai-anchor')
     const parentButton = panel.getByRole('button', { name: '父级', exact: true })
     await expect(parentButton).toBeEnabled()
@@ -348,10 +366,12 @@ test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提�
     await page.mouse.up()
     const after = await panel.boundingBox()
     expect(after!.width).toBeGreaterThan(before!.width + 80)
+  })
 
+  test('AI 助手 2/5：模型设置、模型选择与基础问答', async () => {
     // 模型设置：密钥只写不回显，列表只显示尾号。
     await panel.getByRole('button', { name: '模型设置', exact: true }).click()
-    const dialog = page.getByRole('dialog')
+    dialog = page.getByRole('dialog')
     await expect(dialog.getByRole('heading', { name: 'AI 助手模型设置' })).toBeVisible()
     await expect(dialog.getByRole('region', { name: '已配置的模型连接' })).toBeVisible()
     await dialog.getByRole('button', { name: '添加模型连接', exact: true }).click()
@@ -393,7 +413,7 @@ test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提�
     await dialog.getByRole('button', { name: '关闭对话框' }).click()
 
     // 设置保存后，底部模型选择器显示默认连接与模型。
-    const trigger = panel.getByRole('button', { name: '选择模型连接、模型与思考深度' })
+    trigger = panel.getByRole('button', { name: '选择模型连接、模型与思考深度' })
     await expect(trigger).toContainText('Mock E2E')
     await expect(trigger).toContainText('mock-chat')
     await expect(panel.getByText(/将发送/)).toContainText(/2 个节点/)
@@ -426,7 +446,7 @@ test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提�
     await expect(uploadButton).toBeVisible()
 
     // Enter 发送；回复按 Markdown 渲染。
-    const composer = panel.getByLabel('向AI 助手提问')
+    composer = panel.getByLabel('向AI 助手提问')
     await composer.fill('请分析这份预算')
     await composer.press('Enter')
     await expect(panel.getByRole('heading', { name: '分析结论' })).toBeVisible({ timeout: 15000 })
@@ -532,7 +552,7 @@ test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提�
     expect(copiedAnswer).not.toContain('已用时')
     expect(copiedAnswer).not.toContain('输入 15 · 输出 8 tokens')
 
-    const chat = mock.requests.filter((item) => item.url.endsWith('/chat/completions')).at(-1)!
+    chat = mock.requests.filter((item) => item.url.endsWith('/chat/completions')).at(-1)!
     const system = chat.body.messages[0].content as string
     expect(system).toContain('想要探索的事')
     expect(system).toContain('子主题预算甲')
@@ -547,7 +567,9 @@ test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提�
     expect(chat.body).not.toHaveProperty('reasoning_effort')
     expect(JSON.stringify(chat.body)).not.toContain(e2eApiKey)
     expect(chat.authorization).toBe(`Bearer ${e2eApiKey}`)
+  })
 
+  test('AI 助手 3/5：附件、长对话、停止与滚动', async () => {
     // 上传附件：Markdown、Word（.docx）、Excel（.xlsx）与图片。
     const docx = Buffer.from(
       zipSync({
@@ -569,7 +591,7 @@ test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提�
         ),
       }),
     )
-    const pngBase64 =
+    pngBase64 =
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
     const fileInput = panel.locator('.ai-file-input')
     expect(await fileInput.getAttribute('accept')).toContain('.docx')
@@ -818,14 +840,16 @@ test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提�
     await expect(panel.getByText('第二段', { exact: true })).toHaveCount(0)
     await expect(slowAssistant.locator('.ai-stream-stats')).toHaveText(frozenStats)
     expect(await page.evaluate(() => (window as any).__agentToneStarts)).toBe(toneStartsBeforeSlow)
+  })
 
+  test('AI 助手 4/5：刷新持久化、对话管理与多脑图', async () => {
     // M3：刷新后对话仍保留（IndexedDB v2 本地持久化）；随后删除旧对话，回到干净对话继续既有 M2 流程。
     await page.reload()
     await expect(page.getByRole('button', { name: '已同步', exact: true })).toBeVisible({
       timeout: 20000,
     })
     await page.getByRole('button', { name: '对话', exact: true }).click()
-    const panelAfterReload = page.getByRole('complementary', { name: 'AI 助手面板' })
+    panelAfterReload = page.getByRole('complementary', { name: 'AI 助手面板' })
     await expect(panelAfterReload).toBeVisible()
     await expect(panelAfterReload.locator('.ai-message.user').first()).toContainText(
       '请分析这份预算',
@@ -1117,7 +1141,9 @@ test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提�
     await expect(history.getByRole('listitem')).toHaveCount(2)
     await expect(history).not.toContainText('第二张脑图的对话')
     await closeHistory()
+  })
 
+  test('AI 助手 5/5：M2 写入提案、授权与整图', async () => {
     // M2：设置页默认五类「需确认」、限额 500 / 1000。
     await panelAfterReload.getByRole('button', { name: '模型设置', exact: true }).click()
     let m2Dialog = page.getByRole('dialog')
@@ -1244,10 +1270,7 @@ test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提�
     await panelAfterReload.getByRole('button', { name: '确认读取整图' }).click()
     await expect(anchorMarker('我的第一个脑图')).toBeVisible()
     await expect(anchorMarker('自动写入后的文字')).toHaveCount(0)
-  } finally {
-    await context.close()
-    await mock.close()
-  }
+  })
 })
 
 test('阶段1 P0：真实双浏览器同步、冲突提示与本机覆盖', async ({ browser }) => {
