@@ -27,7 +27,14 @@ async function startMockProvider() {
     if (incoming.url?.endsWith('/models')) {
       response.writeHead(200, { 'content-type': 'application/json' })
       response.end(
-        JSON.stringify({ data: [{ id: 'mock-chat' }, { id: 'mock-slow' }, { id: 'mock-long' }] }),
+        JSON.stringify({
+          data: [
+            { id: 'mock-chat' },
+            { id: 'mock-slow' },
+            { id: 'mock-long' },
+            { id: 'mock-flicker' },
+          ],
+        }),
       )
       return
     }
@@ -133,6 +140,15 @@ async function startMockProvider() {
         clearTimeout(reasoningTimer)
       })
       return
+    }
+    if (body.model === 'mock-flicker') {
+      const reasoning = Array.from(
+        { length: 18 },
+        (_, index) => `思考第 ${index + 1} 行：分析上下文与约束条件，继续推导结论。`,
+      ).join('\n')
+      response.write(
+        `data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: reasoning } }] })}\n\n`,
+      )
     }
     if (body.model === 'mock-long') {
       const lines = Array.from(
@@ -407,7 +423,7 @@ test.describe.serial('AI 助手 M1–M3 核心流程（拆分场景）', () => {
     await expect(providerCard).toBeVisible()
     await expect(providerCard.getByText('••••9876')).toBeVisible()
     await expect(providerCard).toContainText('mock-chat')
-    await expect(providerCard).toContainText('已获取 3 个模型')
+    await expect(providerCard).toContainText('已获取 4 个模型')
     await expect(dialog.getByRole('region', { name: 'AI 助手写入授权与限额' })).toBeVisible()
     await expect(dialog.getByRole('region', { name: 'AI 助手调用限额与用量' })).toBeVisible()
     await dialog.getByRole('button', { name: '关闭对话框' }).click()
@@ -2071,6 +2087,94 @@ test('阶段3 P2：对话增量保存只上传新增消息，刷新后走增量�
     })
     await page.getByRole('button', { name: '对话', exact: true }).click()
     await expect.poll(() => deltaPulls.length).toBeGreaterThan(0)
+  } finally {
+    await context.close()
+    await mock.close()
+  }
+})
+
+test('阶段3 P2 修复：带思考的短回答完成后上下文不会循环折叠', async ({ browser }) => {
+  test.setTimeout(120000)
+  const mock = await startMockProvider()
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } })
+  try {
+    const login = await context.request.post(`${base}/auth/dev-login`, {
+      headers: { origin: base },
+      data: {},
+    })
+    expect(login.status()).toBe(200)
+    const session = (await (await context.request.get(`${base}/auth/session`)).json()) as {
+      csrf: string
+    }
+    const provider = await context.request.post(`${base}/api/ai/providers`, {
+      headers: { origin: base, 'X-CSRF-Token': session.csrf },
+      data: {
+        name: `折叠抖动回归 ${Date.now()}`,
+        baseUrl: mock.baseUrl,
+        apiKey: e2eApiKey,
+        defaultModel: 'mock-flicker',
+        setDefault: true,
+      },
+    })
+    expect(provider.status()).toBe(201)
+    const page = await context.newPage()
+    await page.goto(base)
+    await expect(page.getByRole('button', { name: '已同步', exact: true })).toBeVisible({
+      timeout: 20000,
+    })
+    await page.getByRole('button', { name: '节点 想要探索的事', exact: true }).click()
+    await page.getByRole('button', { name: '对话', exact: true }).click()
+    const panel = page.getByRole('complementary', { name: 'AI 助手面板' })
+    await expect(panel).toBeVisible()
+    const newChat = panel.getByRole('button', { name: '新对话', exact: true })
+    if (await newChat.count()) await newChat.click()
+    await page.locator('.ai-panel-scroll').evaluate((element) => {
+      ;(element as HTMLElement).scrollTop = 0
+      element.dispatchEvent(new Event('scroll', { bubbles: true }))
+    })
+    await expect(panel.getByRole('region', { name: '上下文选择' })).toBeVisible()
+    await page.evaluate(() => {
+      const target = window as unknown as {
+        __contextStates?: string[]
+        __contextTimer?: number
+      }
+      target.__contextStates = []
+      let last = ''
+      target.__contextTimer = window.setInterval(() => {
+        const state = document.querySelector('.ai-context-compact')
+          ? 'compact'
+          : document.querySelector('.ai-context')
+            ? 'full'
+            : 'none'
+        if (state !== last) {
+          target.__contextStates!.push(state)
+          last = state
+        }
+      }, 16)
+    })
+    const before = await panel.locator('.ai-message').count()
+    const composer = panel.getByLabel('向AI 助手提问')
+    await composer.fill('简短回答测试')
+    await composer.press('Enter')
+    await expect(panel.locator('.ai-message')).toHaveCount(before + 2, { timeout: 15000 })
+    await expect(panel.getByRole('button', { name: '停止生成', exact: true })).toHaveCount(0, {
+      timeout: 15000,
+    })
+    await page.waitForTimeout(1000)
+    const states = await page.evaluate(() => {
+      const target = window as unknown as {
+        __contextStates: string[]
+        __contextTimer: number
+      }
+      window.clearInterval(target.__contextTimer)
+      return target.__contextStates
+    })
+    const firstCompact = states.indexOf('compact')
+    expect(firstCompact).toBeGreaterThanOrEqual(0)
+    expect(states.slice(firstCompact)).toEqual(['compact'])
+    await expect(panel.getByRole('region', { name: '当前对话上下文（已收起）' })).toBeVisible()
+    await panel.getByRole('button', { name: '展开上下文信息与选区设置' }).click()
+    await expect(panel.getByRole('region', { name: '上下文选择' })).toBeVisible()
   } finally {
     await context.close()
     await mock.close()

@@ -2491,7 +2491,10 @@ export function AiPanel({
             setScrollAtBottom(nearBottom)
             if (element.scrollTop <= 8) {
               if (contextManualOpen) setContextManualOpen(false)
-              if (contextCollapsed) setContextCollapsed(false)
+              // 上下文收起会把短对话的高度缩到刚好一屏，滚动位置被夹回 0；
+              // 这不是用户主动滚到顶，不能再自动展开，否则滚底→收起→夹回 0→展开会循环闪烁。
+              if (contextCollapsed && element.scrollHeight - element.clientHeight > 8)
+                setContextCollapsed(false)
             } else if (element.scrollTop >= 80 && !contextManualOpen && !contextCollapsed) {
               setContextCollapsed(true)
             }
