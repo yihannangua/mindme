@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Copy, ShieldCheck, XCircle } from 'lucide-react'
+import { Check, Copy, Plus, ShieldCheck, X, XCircle } from 'lucide-react'
 import { Dialog } from '../components/Dialog'
 import { markerCategoryLabel, markerLabel } from '../persistence/marker-usage'
 import type { MarkerCategory, MindMap, MindNode } from '../domain/types'
@@ -82,7 +82,7 @@ function WritePolicyEditor({
   )
 }
 
-function nodeTextPath(map: AgentMapOption, nodeId: string): string | null {
+function nodePathParts(map: AgentMapOption, nodeId: string): string[] | null {
   if (!map.nodes[nodeId]) return null
   const parts: string[] = []
   const seen = new Set<string>()
@@ -92,7 +92,20 @@ function nodeTextPath(map: AgentMapOption, nodeId: string): string | null {
     parts.push(node.text)
     node = node.parentId ? map.nodes[node.parentId] : undefined
   }
-  return node ? null : parts.reverse().join(' / ')
+  return node ? null : parts.reverse()
+}
+
+function nodeTextPath(map: AgentMapOption, nodeId: string): string | null {
+  const parts = nodePathParts(map, nodeId)
+  return parts ? parts.join(' / ') : null
+}
+
+function nodeAncestorPath(map: AgentMapOption, nodeId: string): string[] | null {
+  const parts = nodePathParts(map, nodeId)
+  if (!parts) return null
+  const ancestors = parts.slice(0, -1)
+  if (ancestors[0] === map.title) ancestors.shift()
+  return ancestors
 }
 
 interface BranchSearchEntry {
@@ -150,7 +163,10 @@ function matchBranchSearch(entries: BranchSearchEntry[], query: string) {
 function writeScopeBranchLabel(maps: AgentMapOption[], branch: WriteScopeBranch) {
   const map = maps.find((candidate) => candidate.id === branch.mapId)
   if (!map) return `${branch.mapId} / ${branch.nodeId}（脑图不可见）`
-  return `${map.title} / ${nodeTextPath(map, branch.nodeId) ?? `${branch.nodeId}（节点不可见）`}`
+  const path = nodeTextPath(map, branch.nodeId)
+  if (path === null) return `${map.title} / ${branch.nodeId}（节点不可见）`
+  const relative = path.startsWith(`${map.title} / `) ? path.slice(map.title.length + 3) : path
+  return `${map.title} / ${relative}`
 }
 
 function WriteScopeFields({
@@ -189,11 +205,10 @@ function WriteScopeFields({
   const outsideCount = branches.filter((branch) => !allowedIds.has(branch.mapId)).length
   const id = `write-scope-${prefix.replace(/[^a-zA-Z0-9_-]/g, '-')}`
   const searchId = `${id}-search`
-  const resultLabel = (entry: BranchSearchEntry) => {
+  const resultPath = (entry: BranchSearchEntry) => {
     const map = allowedMaps.find((candidate) => candidate.id === entry.mapId)
-    return map
-      ? `${map.title} / ${nodeTextPath(map, entry.nodeId) ?? `${entry.nodeId}（节点不可见）`}`
-      : `${entry.mapId} / ${entry.nodeId}（脑图不可见）`
+    if (!map) return null
+    return { mapTitle: map.title, rest: nodeAncestorPath(map, entry.nodeId)?.join(' › ') ?? '' }
   }
   return (
     <>
@@ -229,7 +244,7 @@ function WriteScopeFields({
             onChange={(event) => setQuery(event.target.value)}
           />
           <p className="muted small">
-            只在当前授权脑图内搜索。每输入一个字就筛选节点，点击结果添加分支；可继续搜索并添加多个。
+            只搜索当前授权脑图；每输入一个字就筛选，点击节点卡即可选择。
           </p>
           {query.trim() !== '' && (
             <div
@@ -237,35 +252,76 @@ function WriteScopeFields({
               role="region"
               aria-label={`${prefix}写入分支搜索结果区`}
             >
-              <p className="muted small" role="status">
-                {matches.total === 0
-                  ? '没有找到包含该文字的节点，换个词试试'
-                  : matches.total > matches.results.length
-                    ? `找到 ${matches.total} 个节点，显示前 ${matches.results.length} 个，继续输入缩小范围`
-                    : `找到 ${matches.total} 个节点`}
-              </p>
+              <div className="agent-branch-results-head">
+                <span className="muted small">匹配到的节点</span>
+                <span className="muted small" role="status">
+                  {matches.total === 0
+                    ? '没有找到包含该文字的节点，换个词试试'
+                    : matches.total > matches.results.length
+                      ? `找到 ${matches.total} 个节点，显示前 ${matches.results.length} 个，继续输入缩小范围`
+                      : `找到 ${matches.total} 个节点`}
+                </span>
+              </div>
               {matches.results.length > 0 && (
                 <ul className="agent-branch-results-list" aria-label={`${prefix}写入分支搜索结果`}>
                   {matches.results.map((entry) => {
                     const selected = branches.some(
                       (branch) => branch.mapId === entry.mapId && branch.nodeId === entry.nodeId,
                     )
-                    const path = resultLabel(entry)
+                    const path = resultPath(entry)
+                    const fullLabel = writeScopeBranchLabel(maps, entry)
                     return (
                       <li key={entry.key}>
                         <button
                           type="button"
-                          className="agent-branch-result"
+                          className={`agent-branch-result${selected ? ' is-selected' : ''}`}
                           disabled={selected}
-                          aria-label={`选择写入分支：${entry.text}（${path}）${selected ? '，已选' : ''}`}
+                          aria-label={`选择写入分支：${entry.text}（${fullLabel}）${selected ? '，已选' : ''}`}
                           onClick={() => {
                             if (selected) return
                             onChange([...branches, { mapId: entry.mapId, nodeId: entry.nodeId }])
                           }}
                         >
-                          <span className="agent-branch-result-text">{entry.text}</span>
-                          <span className="muted small">{path}</span>
-                          {selected && <span className="muted small">已选</span>}
+                          <span className="agent-branch-result-glyph" aria-hidden="true">
+                            <svg
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="1.8"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            >
+                              <path d="M6 4v8.6A4.4 4.4 0 0 0 10.4 17H18" />
+                              <circle cx="18" cy="17" r="2.2" fill="currentColor" stroke="none" />
+                            </svg>
+                          </span>
+                          <span className="agent-branch-result-copy">
+                            <span className="agent-branch-result-title">{entry.text}</span>
+                            <span className="agent-branch-result-path">
+                              {path ? (
+                                <>
+                                  <span className="agent-branch-result-map">{path.mapTitle}</span>
+                                  {path.rest && (
+                                    <>
+                                      <span className="agent-branch-result-sep" aria-hidden="true">
+                                        ›
+                                      </span>
+                                      <span className="agent-branch-result-rest">{path.rest}</span>
+                                    </>
+                                  )}
+                                </>
+                              ) : (
+                                <span className="agent-branch-result-rest">{fullLabel}</span>
+                              )}
+                            </span>
+                          </span>
+                          <span className="agent-branch-result-plus" aria-hidden="true">
+                            {selected ? (
+                              <Check size={16} strokeWidth={2.5} />
+                            ) : (
+                              <Plus size={19} strokeWidth={2} />
+                            )}
+                          </span>
                         </button>
                       </li>
                     )
@@ -278,27 +334,54 @@ function WriteScopeFields({
             <p className="muted small">尚未选择写入分支；指定分支时必须至少选择一个。</p>
           )}
           {branches.length > 0 && (
-            <ul className="agent-branch-list" aria-label={`${prefix}已选写入分支`}>
-              {branches.map((branch) => (
-                <li key={`${branch.mapId}:${branch.nodeId}`}>
-                  <span>{writeScopeBranchLabel(maps, branch)}</span>{' '}
-                  <button
-                    type="button"
-                    aria-label={`移除写入分支 ${writeScopeBranchLabel(maps, branch)}`}
-                    onClick={() =>
-                      onChange(
-                        branches.filter(
-                          (candidate) =>
-                            candidate.mapId !== branch.mapId || candidate.nodeId !== branch.nodeId,
-                        ),
-                      )
-                    }
-                  >
-                    移除
-                  </button>
-                </li>
-              ))}
-            </ul>
+            <>
+              <div className="agent-branch-selected-head">
+                <span className="field-label">已选写入分支</span>
+                <span className="muted small">{branches.length} / 100</span>
+              </div>
+              <ul className="agent-branch-list" aria-label={`${prefix}已选写入分支`}>
+                {branches.map((branch) => {
+                  const map = maps.find((candidate) => candidate.id === branch.mapId)
+                  const ancestors = map ? nodeAncestorPath(map, branch.nodeId) : null
+                  const pathText = map
+                    ? [map.title, ...(ancestors ?? [])].join(' › ')
+                    : `${branch.mapId} / ${branch.nodeId}（脑图不可见）`
+                  return (
+                    <li key={`${branch.mapId}:${branch.nodeId}`}>
+                      <span className="agent-branch-chosen-mark" aria-hidden="true">
+                        ↳
+                      </span>
+                      <span className="agent-branch-chosen-copy">
+                        <span className="agent-branch-chosen-title">
+                          {map?.nodes[branch.nodeId]?.text ?? `${branch.nodeId}（节点不可见）`}
+                        </span>
+                        <span className="agent-branch-chosen-path">{pathText}</span>
+                      </span>
+                      <button
+                        type="button"
+                        className="agent-branch-remove"
+                        aria-label={`移除写入分支 ${writeScopeBranchLabel(maps, branch)}`}
+                        title="移除该分支"
+                        onClick={() =>
+                          onChange(
+                            branches.filter(
+                              (candidate) =>
+                                candidate.mapId !== branch.mapId ||
+                                candidate.nodeId !== branch.nodeId,
+                            ),
+                          )
+                        }
+                      >
+                        <X size={15} aria-hidden="true" />
+                      </button>
+                    </li>
+                  )
+                })}
+              </ul>
+              <p className="muted small agent-branch-selected-foot">
+                每个块就是一个可写分支；点右侧 × 移除这一块。
+              </p>
+            </>
           )}
           {outsideCount > 0 && (
             <p className="agent-warning">

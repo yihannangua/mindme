@@ -591,10 +591,12 @@ test('MCP 连接指定分支按需搜索：跨脑图、逐字筛选、点选与�
     const pick = results.getByRole('button', {
       name: new RegExp(`选择写入分支：苹果${token}采购（`),
     })
+    await expect(pick).not.toContainText('添加')
+    await expect(pick.locator('button')).toHaveCount(0)
     await pick.click()
-    await expect(
-      dialog.getByRole('list', { name: '创建连接：已选写入分支' }).locator('li'),
-    ).toHaveCount(1)
+    const chosen = dialog.getByRole('list', { name: '创建连接：已选写入分支' })
+    await expect(chosen.locator('li')).toHaveCount(1)
+    await expect(chosen.locator('.agent-branch-remove').first()).not.toContainText('移除')
     await expect(pick).toBeDisabled()
 
     await search.fill('销售')
@@ -602,9 +604,7 @@ test('MCP 连接指定分支按需搜索：跨脑图、逐字筛选、点选与�
       name: new RegExp(`选择写入分支：苹果${token}销售（`),
     })
     await pickB.click()
-    await expect(
-      dialog.getByRole('list', { name: '创建连接：已选写入分支' }).locator('li'),
-    ).toHaveCount(2)
+    await expect(chosen.locator('li')).toHaveCount(2)
 
     await search.fill(`并无此节点文字${token}`)
     await expect(
