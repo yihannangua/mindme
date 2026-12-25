@@ -2174,7 +2174,11 @@ describe('AI 助手上下文预览与流式问答', () => {
         await request('/api/ai/settings', { headers: { cookie: auth.cookie } })
       ).json()) as Record<string, any>
     let initial = await settings()
-    expect(initial.usageLimits).toEqual({ dailyCalls: 100, maxOutputTokens: 384000 })
+    expect(initial.usageLimits).toEqual({
+      dailyCalls: 100,
+      maxOutputTokens: 384000,
+      historyDays: 180,
+    })
     expect(initial.usage.calls).toBe(0)
     expect(initial.usage.dailyCallLimit).toBe(100)
     expect(initial.usage.day).toBe(
@@ -2427,6 +2431,13 @@ describe('AI 助手上下文预览与流式问答', () => {
     ).json()) as Record<string, any>
     const today = settings.usage.day as string
     expect(settings.usage.calls).toBe(1)
+    const keepHistory = await post(
+      '/api/ai/settings',
+      { usageLimits: { dailyCalls: 100, maxOutputTokens: 384000, historyDays: 0 } },
+      auth.cookie,
+      auth.csrf,
+    )
+    expect(keepHistory.status).toBe(200)
 
     for (let index = 0; index < 55; index++)
       app.database.sql.exec(
@@ -2505,5 +2516,101 @@ describe('AI 助手上下文预览与流式问答', () => {
     ).json()) as Record<string, any>
     expect(after.total).toBe(1)
     expect(after.records[0].requestId).toBe('p1-usage-history-turn')
+  })
+
+  it('阶段3 P2 用量保留：默认180天，0=永久，旧客户端缺字段保持现值，逾期自动清理不影响今日', async () => {
+    const { app, post, request, auth, providerId } = await ready()
+    const getSettings = async () =>
+      (await (
+        await request('/api/ai/settings', { headers: { cookie: auth.cookie } })
+      ).json()) as Record<string, any>
+    const setHistory = (historyDays: number) =>
+      post(
+        '/api/ai/settings',
+        { usageLimits: { dailyCalls: 100, maxOutputTokens: 384000, historyDays } },
+        auth.cookie,
+        auth.csrf,
+      )
+    const dayMinus = (day: string, days: number) => {
+      const [y, m, d] = day.split('-').map(Number)
+      return new Date(Date.UTC(y, m - 1, d - days)).toISOString().slice(0, 10)
+    }
+    const insertUsage = (id: string, day: string) =>
+      app.database.sql.exec(
+        `INSERT INTO ai_usage
+          (id, at, day, provider_id, model, conversation_id, request_id, input_tokens, output_tokens, usage_known, ok, duration_ms, kind)
+         VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, 1, 1, 25, 'turn')`,
+        id,
+        1000,
+        day,
+        providerId,
+        'mock-chat',
+        `request-${id}`,
+        10,
+        20,
+      )
+
+    let settings = await getSettings()
+    expect(settings.usageLimits.historyDays).toBe(180)
+    const today = settings.usage.day as string
+
+    let saved = await setHistory(30)
+    expect(saved.status).toBe(200)
+    expect(((await saved.json()) as Record<string, any>).settings.usageLimits.historyDays).toBe(30)
+
+    // 旧客户端只提交旧的两个字段：不把历史保留期重置为默认。
+    const oldClient = await post(
+      '/api/ai/settings',
+      { usageLimits: { dailyCalls: 100, maxOutputTokens: 384000 } },
+      auth.cookie,
+      auth.csrf,
+    )
+    expect(oldClient.status).toBe(200)
+    expect(((await oldClient.json()) as Record<string, any>).settings.usageLimits.historyDays).toBe(
+      30,
+    )
+
+    for (const invalid of [-1, 3651, 1.5]) expect((await setHistory(invalid)).status).toBe(400)
+
+    insertUsage('retention-today-a', today)
+    insertUsage('retention-today-b', today)
+    insertUsage('retention-edge-29', dayMinus(today, 29))
+    insertUsage('retention-old-30', dayMinus(today, 30))
+
+    // GET 用量历史会触发自动清理；今天与边界内记录保留，30天前被清除。
+    const after = (await (
+      await request('/api/ai/usage?limit=50&offset=0', {
+        headers: { cookie: auth.cookie },
+      })
+    ).json()) as Record<string, any>
+    expect(after.total).toBe(3)
+    expect(after.records.map((item: any) => item.id).sort()).toEqual([
+      'retention-edge-29',
+      'retention-today-a',
+      'retention-today-b',
+    ])
+    settings = await getSettings()
+    expect(settings.usage.calls).toBe(2)
+    expect(settings.usageLimits.historyDays).toBe(30)
+
+    // 旧版本存储里若没有 historyDays，按默认 180 天读取。
+    app.database.sql.exec(
+      'UPDATE ai_settings SET usage_limits_json=? WHERE id=1',
+      JSON.stringify({ dailyCalls: 100, maxOutputTokens: 384000 }),
+    )
+    settings = await getSettings()
+    expect(settings.usageLimits.historyDays).toBe(180)
+
+    // 0 = 永久保留；重新设为永久后不再自动清掉很早的记录。
+    saved = await setHistory(0)
+    expect(saved.status).toBe(200)
+    insertUsage('retention-forever-ancient', '2000-01-01')
+    const forever = (await (
+      await request('/api/ai/usage?limit=50&offset=0', {
+        headers: { cookie: auth.cookie },
+      })
+    ).json()) as Record<string, any>
+    expect(forever.total).toBe(4)
+    expect(forever.records.some((item: any) => item.id === 'retention-forever-ancient')).toBe(true)
   })
 })

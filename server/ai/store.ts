@@ -463,16 +463,27 @@ export class AiStore {
     if (!parsed) return { ...AI_USAGE_DEFAULT_LIMITS }
     const dailyCalls = parsed.dailyCalls
     const maxOutputTokens = parsed.maxOutputTokens
+    const historyDays = parsed.historyDays
     if (
       !Number.isSafeInteger(dailyCalls) ||
       !Number.isSafeInteger(maxOutputTokens) ||
       Number(dailyCalls) < 1 ||
       Number(dailyCalls) > 100000 ||
       Number(maxOutputTokens) < 1 ||
-      Number(maxOutputTokens) > 1000000
+      Number(maxOutputTokens) > 1000000 ||
+      (historyDays !== undefined &&
+        (typeof historyDays !== 'number' ||
+          !Number.isSafeInteger(historyDays) ||
+          historyDays < 0 ||
+          historyDays > 3650))
     )
       return { ...AI_USAGE_DEFAULT_LIMITS }
-    return { dailyCalls: Number(dailyCalls), maxOutputTokens: Number(maxOutputTokens) }
+    return {
+      dailyCalls: Number(dailyCalls),
+      maxOutputTokens: Number(maxOutputTokens),
+      historyDays:
+        historyDays === undefined ? AI_USAGE_DEFAULT_LIMITS.historyDays : Number(historyDays),
+    }
   }
 
   writeUsageLimits(limits: AiUsageLimits, now: number): void {

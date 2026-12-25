@@ -1642,7 +1642,25 @@ test('阶段2 P1：完整用量历史可查看、导出 CSV 并清理今天以�
     await panel.getByRole('button', { name: '模型设置', exact: true }).click()
     const dialog = page.getByRole('dialog')
     await expect(dialog.getByRole('heading', { name: 'AI 助手模型设置' })).toBeVisible()
-    await dialog.getByRole('button', { name: '查看完整用量历史', exact: true }).click()
+    const retention = dialog.getByRole('combobox', { name: '用量历史保留天数' })
+    await expect(retention).toContainText('180 天')
+    await chooseOption(page, retention, '30 天')
+    await dialog.getByRole('button', { name: '保存调用限额', exact: true }).click()
+    await expect
+      .poll(async () => {
+        const response = await context.request.get(`${base}/api/ai/settings`)
+        return ((await response.json()) as Record<string, any>).usageLimits.historyDays
+      })
+      .toBe(30)
+    await dialog.getByRole('button', { name: '关闭对话框' }).click()
+    await panel.getByRole('button', { name: '模型设置', exact: true }).click()
+    await expect(
+      page.getByRole('dialog').getByRole('combobox', { name: '用量历史保留天数' }),
+    ).toContainText('30 天')
+    await page
+      .getByRole('dialog')
+      .getByRole('button', { name: '查看完整用量历史', exact: true })
+      .click()
     await expect(
       dialog.getByText(
         `共 ${beforeUsage.total} 条记录，已显示 ${Math.min(50, beforeUsage.total)} 条。`,

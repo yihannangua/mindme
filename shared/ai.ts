@@ -305,12 +305,15 @@ export interface AiConversationSyncResponse {
 export interface AiUsageLimits {
   dailyCalls: number
   maxOutputTokens: number
+  /** 用量历史保留天数；0 表示永久保留。 */
+  historyDays: number
 }
 
 /** 默认每日调用 100 次；单次最大输出默认对齐已确认模型的 384K（不回退到 4096）。 */
 export const AI_USAGE_DEFAULT_LIMITS: AiUsageLimits = {
   dailyCalls: 100,
   maxOutputTokens: 384000,
+  historyDays: 180,
 }
 
 export interface AiUsageRecordView {

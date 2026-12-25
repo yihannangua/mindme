@@ -365,7 +365,10 @@ function readWriteLimits(value: unknown): AiWriteLimits {
   return { singleNodes: singleNodes as number, dailyNodes: dailyNodes as number }
 }
 
-function readUsageLimits(value: unknown): AiUsageLimits {
+function readUsageLimits(
+  value: unknown,
+  fallbackHistoryDays = AI_USAGE_DEFAULT_LIMITS.historyDays,
+): AiUsageLimits {
   if (!isRecord(value))
     throw new AiApiError(
       'AI_INVALID_REQUEST',
@@ -387,7 +390,15 @@ function readUsageLimits(value: unknown): AiUsageLimits {
     maxOutputTokens > 1000000
   )
     throw new AiApiError('AI_INVALID_REQUEST', '单次最大输出 tokens 必须是 1–1000000 的整数。')
-  return { dailyCalls, maxOutputTokens }
+  const historyDays = value.historyDays === undefined ? fallbackHistoryDays : value.historyDays
+  if (
+    typeof historyDays !== 'number' ||
+    !Number.isSafeInteger(historyDays) ||
+    historyDays < 0 ||
+    historyDays > 3650
+  )
+    throw new AiApiError('AI_INVALID_REQUEST', '用量历史保留天数必须是 0–3650 的整数（0 为永久）。')
+  return { dailyCalls, maxOutputTokens, historyDays }
 }
 
 const AI_CONVERSATION_MAX_MESSAGES = 2000
@@ -534,6 +545,7 @@ export class AiService {
     const usageLimits = this.store.readUsageLimits()
     const now = Date.now()
     this.store.expireProposals(now)
+    this.pruneUsageHistory(now)
     return {
       configured: this.configured,
       unavailableReason: this.configured ? null : this.keyState.error,
@@ -558,7 +570,17 @@ export class AiService {
       throw new AiApiError('AI_INVALID_REQUEST', '用量历史 limit 需在 1–200 之间', 400)
     if (!Number.isSafeInteger(offset) || offset < 0)
       throw new AiApiError('AI_INVALID_REQUEST', '用量历史 offset 需为非负整数', 400)
+    this.pruneUsageHistory(Date.now())
     return { limit, offset, ...this.store.usageHistory(limit, offset) }
+  }
+
+  /** 按用户设置的保留期清理历史；0=永久；只清昨天及更早，今日用量/限额绝不受影响。 */
+  private pruneUsageHistory(now: number): void {
+    const historyDays = this.store.readUsageLimits().historyDays
+    if (historyDays <= 0) return
+    // 保留今天及之前 historyDays−1 个自然日。
+    const cutoffDay = aiWriteDay(now - (historyDays - 1) * 86400000)
+    this.store.clearUsageBefore(cutoffDay)
   }
 
   /** 只清理今天之前的记录；今日的调用与限额计数不受影响。 */
@@ -570,6 +592,7 @@ export class AiService {
   }
 
   usageExportCsv(): string {
+    this.pruneUsageHistory(Date.now())
     const headers = [
       'id',
       'at_iso',
@@ -792,7 +815,11 @@ export class AiService {
       changedWrite = true
     }
     if (changedWrite) this.store.writeWriteConfig(policy, limits, now)
-    if ('usageLimits' in body) this.store.writeUsageLimits(readUsageLimits(body.usageLimits), now)
+    if ('usageLimits' in body)
+      this.store.writeUsageLimits(
+        readUsageLimits(body.usageLimits, this.store.readUsageLimits().historyDays),
+        now,
+      )
     this.store.expireProposals(now)
     return { settings: this.settingsView() }
   }

@@ -79,6 +79,7 @@ export function AiSettings({ close, csrf, notify }: Props) {
   const [writeBusy, setWriteBusy] = useState(false)
   const [dailyCalls, setDailyCalls] = useState('')
   const [maxOutputTokens, setMaxOutputTokens] = useState('')
+  const [historyDays, setHistoryDays] = useState('')
   const [usageBusy, setUsageBusy] = useState(false)
   const [usageHistoryOpen, setUsageHistoryOpen] = useState(false)
   const [usageHistory, setUsageHistory] = useState<AiUsageHistoryView | null>(null)
@@ -107,6 +108,7 @@ export function AiSettings({ close, csrf, notify }: Props) {
     setDailyNodes((current) => current || String(settings.writeLimits.dailyNodes))
     setDailyCalls((current) => current || String(settings.usageLimits.dailyCalls))
     setMaxOutputTokens((current) => current || String(settings.usageLimits.maxOutputTokens))
+    setHistoryDays((current) => current || String(settings.usageLimits.historyDays))
   }, [settings])
 
   const applySettings = (next: AiSettingsView) => setSettings(next)
@@ -168,11 +170,16 @@ export function AiSettings({ close, csrf, notify }: Props) {
     setUsageBusy(true)
     try {
       const result = await saveAiSettings(csrf, {
-        usageLimits: { dailyCalls: calls, maxOutputTokens: output },
+        usageLimits: {
+          dailyCalls: calls,
+          maxOutputTokens: output,
+          historyDays: Number(historyDays),
+        },
       })
       applySettings(result.settings)
       setDailyCalls(String(result.settings.usageLimits.dailyCalls))
       setMaxOutputTokens(String(result.settings.usageLimits.maxOutputTokens))
+      setHistoryDays(String(result.settings.usageLimits.historyDays))
       setNotice('已保存调用限额')
       notify('已保存调用限额')
     } catch (caught) {
@@ -673,7 +680,25 @@ export function AiSettings({ close, csrf, notify }: Props) {
                     onChange={(event) => setMaxOutputTokens(event.target.value)}
                   />
                 </label>
+                <div className="field-label">
+                  用量历史保留
+                  <SelectField
+                    ariaLabel="用量历史保留天数"
+                    value={historyDays}
+                    onChange={setHistoryDays}
+                    options={[
+                      { value: '30', label: '30 天' },
+                      { value: '90', label: '90 天' },
+                      { value: '180', label: '180 天' },
+                      { value: '365', label: '365 天' },
+                      { value: '0', label: '永久保留' },
+                    ]}
+                  />
+                </div>
               </div>
+              <p className="muted small">
+                早于保留期的历史会自动清理；只影响用量历史，不影响今日调用次数与限额。永久保留时不会自动清理。
+              </p>
               <p className="muted small" role="status">
                 今日已调用 {settings.usage.calls} / {settings.usage.dailyCallLimit} 次 · 输入{' '}
                 {settings.usage.inputTokens === null ? '未知' : settings.usage.inputTokens} · 输出{' '}
