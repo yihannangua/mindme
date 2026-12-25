@@ -1214,36 +1214,284 @@ export function AgentConnections({
           </section>
         </div>
 
-        <aside className="agent-rail" aria-label="已创建的连接概览">
+        <aside className="agent-rail" aria-label="已创建的连接管理">
           <div className="agent-rail-head">
             <h3>已创建的连接</h3>
             <span>{connections.length}</span>
           </div>
-          {connections.length === 0 && <p className="muted small">还没有创建连接。</p>}
-          <div className="agent-rail-list">
-            {connections.slice(0, 4).map((connection) => (
-              <div className="agent-rail-card" key={connection.id}>
-                <div className="agent-rail-name">
-                  <b>{connection.name}</b>
-                  <span className={`agent-rail-status ${connection.status}`}>
-                    {connection.status === 'active'
-                      ? '有效'
-                      : connection.status === 'expired'
-                        ? '已过期'
-                        : '已撤销'}
-                  </span>
+          {connections.length === 0 && <p className="muted">还没有创建连接。</p>}
+          {connections.map((connection) => (
+            <div className="agent-connection" key={connection.id}>
+              <p>
+                <b>{connection.name}</b> ·{' '}
+                {clientLabels[connection.clientType] ?? connection.clientType}
+                {' · '}
+                {connection.scopeMode === 'all'
+                  ? '全部脑图'
+                  : connection.mapIds.map(mapTitle).join('、') || '未选择脑图'}
+              </p>
+              <p className="muted">
+                {connection.confirmMode === 'confirm' ? '每次读取前确认' : '授权范围内直接读取'}
+                {' · '}
+                {connection.expiresAt ? `有效期至 ${date(connection.expiresAt)}` : '长期有效'}
+                {' · '}
+                创建于 {date(connection.createdAt)}
+                {' · '}
+                {connection.lastUsedAt ? `最近访问 ${date(connection.lastUsedAt)}` : '尚未访问'}
+                {' · '}
+                状态：
+                {connection.status === 'active'
+                  ? '有效'
+                  : connection.status === 'expired'
+                    ? '已过期'
+                    : '已撤销'}
+              </p>
+              <p className="muted">
+                写入：{writePolicySummary(connection.writePolicy)} · 今日自动写入{' '}
+                {connection.writeUsage.usedNodes} /{' '}
+                {connection.writeLimits.dailyNodes === null
+                  ? '不限'
+                  : connection.writeLimits.dailyNodes}{' '}
+                节点
+                {' · '}创建脑图：{connection.allowCreateMap ? '可提交提案（需确认）' : '不允许'}
+              </p>
+              <p className="muted">
+                写入范围：
+                {connection.writeScopeMode === 'all'
+                  ? '整图'
+                  : connection.writeScopeBranches
+                      .map((branch) => writeScopeBranchLabel(maps, branch))
+                      .join('、') || '指定分支（未选择）'}
+              </p>
+              {connection.status === 'active' && connection.writeScopePaused && (
+                <div className="agent-warning">
+                  <p>
+                    写入已暂停：授权分支根节点的位置已变化或节点已不存在。请确认新位置后恢复，或编辑写入范围重新选择。
+                  </p>
+                  <button disabled={!csrf} onClick={() => void confirmBranchPosition(connection)}>
+                    确认分支新位置并恢复写入
+                  </button>
                 </div>
-                <p>{clientLabels[connection.clientType] ?? connection.clientType}</p>
-                <small>{writePolicySummary(connection.writePolicy)}</small>
-              </div>
-            ))}
-          </div>
-          {connections.length > 4 && (
-            <p className="agent-rail-more">
-              还有 {connections.length - 4} 个连接，在下方「连接管理」中查看。
-            </p>
-          )}
-          <p className="agent-rail-note">在下方「连接管理」中编辑、撤销或清除访问摘要。</p>
+              )}
+              {connection.status === 'active' &&
+                (editingId === connection.id ? (
+                  <div className="agent-connection-settings">
+                    <label className="field-label" htmlFor={`agent-edit-scope-${connection.id}`}>
+                      编辑授权范围
+                    </label>
+                    <SelectField
+                      id={`agent-edit-scope-${connection.id}`}
+                      ariaLabel="编辑连接：授权范围"
+                      value={editScopeMode}
+                      onChange={(next) => setEditScopeMode(next === 'all' ? 'all' : 'specific')}
+                      options={[
+                        {
+                          value: 'specific',
+                          label: '指定脑图',
+                          description: '只授权手动选择的脑图',
+                        },
+                        {
+                          value: 'all',
+                          label: '全部脑图',
+                          description: '包含以后新建的脑图',
+                        },
+                      ]}
+                    />
+                    {editScopeMode === 'specific' ? (
+                      <div
+                        className="agent-map-list"
+                        role="group"
+                        aria-label="编辑连接：选择授权脑图"
+                      >
+                        {maps.map((map) => (
+                          <label key={map.id} className="agent-map-item">
+                            <input
+                              type="checkbox"
+                              checked={editMapIds.includes(map.id)}
+                              onChange={(event) =>
+                                setEditMapIds((current) =>
+                                  event.target.checked
+                                    ? [...current, map.id]
+                                    : current.filter((id) => id !== map.id),
+                                )
+                              }
+                            />
+                            {map.title}
+                          </label>
+                        ))}
+                        {editMapIds
+                          .filter((id) => !maps.some((map) => map.id === id))
+                          .map((id) => (
+                            <label key={id} className="agent-map-item">
+                              <input
+                                type="checkbox"
+                                checked
+                                onChange={() =>
+                                  setEditMapIds((current) =>
+                                    current.filter((candidate) => candidate !== id),
+                                  )
+                                }
+                              />
+                              {mapTitle(id)}（已不在可选列表）
+                            </label>
+                          ))}
+                      </div>
+                    ) : (
+                      <p className="muted small">
+                        保存为全部脑图后，该连接会自动包含你以后新建的脑图。
+                      </p>
+                    )}
+                    <label className="field-label" htmlFor={`agent-edit-confirm-${connection.id}`}>
+                      读取确认方式
+                    </label>
+                    <SelectField
+                      id={`agent-edit-confirm-${connection.id}`}
+                      ariaLabel="编辑连接：读取确认方式"
+                      value={editConfirmMode}
+                      onChange={(next) =>
+                        setEditConfirmMode(next === 'direct' ? 'direct' : 'confirm')
+                      }
+                      options={[
+                        { value: 'direct', label: '授权范围内直接读取' },
+                        { value: 'confirm', label: '每次读取前在 Mindme 确认' },
+                      ]}
+                    />
+                    <label className="field-label" htmlFor={`agent-edit-expiry-${connection.id}`}>
+                      有效期
+                    </label>
+                    <SelectField
+                      id={`agent-edit-expiry-${connection.id}`}
+                      ariaLabel="编辑连接：有效期"
+                      value={editExpiry}
+                      onChange={(next) =>
+                        setEditExpiry(next as 'keep' | 'never' | '1' | '7' | '30' | '90')
+                      }
+                      options={[
+                        {
+                          value: 'keep',
+                          label: connection.expiresAt
+                            ? `保持当前（至 ${date(connection.expiresAt)}）`
+                            : '保持当前（长期有效）',
+                        },
+                        { value: 'never', label: '改为长期有效' },
+                        { value: '1', label: '改为 1 天内有效' },
+                        { value: '7', label: '改为 7 天内有效' },
+                        { value: '30', label: '改为 30 天内有效' },
+                        { value: '90', label: '改为 90 天内有效' },
+                      ]}
+                    />
+                    <p className="muted small">
+                      修改授权范围或读取确认方式会立即生效，并作废该连接待确认的读取和临时读取许可；超出新范围的待确认提案会转为冲突。原凭据继续有效。
+                    </p>
+                    <WriteScopeFields
+                      maps={maps}
+                      scopeMapIds={editScopeMode === 'all' ? null : editMapIds}
+                      mode={editWriteScopeMode}
+                      onModeChange={setEditWriteScopeMode}
+                      branches={editWriteScopeBranches}
+                      onChange={setEditWriteScopeBranches}
+                      prefix="编辑连接："
+                    />
+                    <label className="agent-check">
+                      <input
+                        type="checkbox"
+                        checked={editAllowCreateMap}
+                        onChange={(event) => setEditAllowCreateMap(event.target.checked)}
+                      />
+                      允许该连接提交创建新脑图提案（需在 Mindme 确认）
+                    </label>
+                    <p className="field-label">编辑写操作授权</p>
+                    <WritePolicyEditor
+                      value={editPolicy}
+                      onChange={setEditPolicy}
+                      prefix="编辑连接："
+                    />
+                    {editPolicy.delete !== 'off' && (
+                      <p className="agent-warning">
+                        删除会移除任意非根节点及其整棵子树，不进入回收站，只能靠历史版本恢复。
+                      </p>
+                    )}
+                    <div className="agent-row">
+                      <label className="field-label" htmlFor={`agent-edit-single-${connection.id}`}>
+                        单次最多节点数
+                      </label>
+                      <input
+                        id={`agent-edit-single-${connection.id}`}
+                        inputMode="numeric"
+                        placeholder="留空 = 不限"
+                        value={editSingleLimit}
+                        onChange={(event) => setEditSingleLimit(event.target.value)}
+                      />
+                      <label className="field-label" htmlFor={`agent-edit-daily-${connection.id}`}>
+                        每日最多节点数
+                      </label>
+                      <input
+                        id={`agent-edit-daily-${connection.id}`}
+                        inputMode="numeric"
+                        placeholder="留空 = 不限"
+                        value={editDailyLimit}
+                        onChange={(event) => setEditDailyLimit(event.target.value)}
+                      />
+                    </div>
+                    <div className="button-row">
+                      <button
+                        className="primary"
+                        disabled={!csrf}
+                        onClick={() => void saveConnectionSettings(connection)}
+                      >
+                        保存设置
+                      </button>
+                      <button onClick={() => setEditingId('')}>取消</button>
+                    </div>
+                  </div>
+                ) : pendingRevoke === connection.id ? (
+                  <div className="button-row">
+                    <button
+                      className="danger"
+                      disabled={!csrf}
+                      onClick={() => void revoke(connection)}
+                    >
+                      确认撤销
+                    </button>
+                    <button onClick={() => setPendingRevoke('')}>取消</button>
+                  </div>
+                ) : pendingClear === connection.id ? (
+                  <div>
+                    <p className="agent-warning">
+                      将清除连接「{connection.name}」的全部访问摘要（当前显示{' '}
+                      {entries.filter((entry) => entry.connectionId === connection.id).length}{' '}
+                      条）。 只清除记录，不撤销连接，也不影响授权。
+                    </p>
+                    <div className="button-row">
+                      <button
+                        className="danger"
+                        disabled={!csrf}
+                        onClick={() => void clearLog(connection.id)}
+                      >
+                        确认清除
+                      </button>
+                      <button onClick={() => setPendingClear('')}>取消</button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="button-row">
+                    <button disabled={!csrf} onClick={() => startEditConnection(connection)}>
+                      编辑设置
+                    </button>
+                    <button onClick={() => setPendingRevoke(connection.id)}>撤销连接</button>
+                    <button
+                      disabled={
+                        !csrf || !entries.some((entry) => entry.connectionId === connection.id)
+                      }
+                      onClick={() => setPendingClear(connection.id)}
+                    >
+                      清除此连接的访问摘要
+                    </button>
+                  </div>
+                ))}
+            </div>
+          ))}
+          <p className="agent-rail-note">展开「编辑设置」可配置授权、写入范围或撤销这个连接。</p>
         </aside>
       </div>
 
@@ -1420,278 +1668,6 @@ export function AgentConnections({
           ))}
         </section>
       )}
-      <section className="agent-card">
-        <h3>连接管理（{connections.length}）</h3>
-        {connections.length === 0 && <p className="muted">还没有创建连接。</p>}
-        {connections.map((connection) => (
-          <div className="agent-connection" key={connection.id}>
-            <p>
-              <b>{connection.name}</b> ·{' '}
-              {clientLabels[connection.clientType] ?? connection.clientType}
-              {' · '}
-              {connection.scopeMode === 'all'
-                ? '全部脑图'
-                : connection.mapIds.map(mapTitle).join('、') || '未选择脑图'}
-            </p>
-            <p className="muted">
-              {connection.confirmMode === 'confirm' ? '每次读取前确认' : '授权范围内直接读取'}
-              {' · '}
-              {connection.expiresAt ? `有效期至 ${date(connection.expiresAt)}` : '长期有效'}
-              {' · '}
-              创建于 {date(connection.createdAt)}
-              {' · '}
-              {connection.lastUsedAt ? `最近访问 ${date(connection.lastUsedAt)}` : '尚未访问'}
-              {' · '}
-              状态：
-              {connection.status === 'active'
-                ? '有效'
-                : connection.status === 'expired'
-                  ? '已过期'
-                  : '已撤销'}
-            </p>
-            <p className="muted">
-              写入：{writePolicySummary(connection.writePolicy)} · 今日自动写入{' '}
-              {connection.writeUsage.usedNodes} /{' '}
-              {connection.writeLimits.dailyNodes === null
-                ? '不限'
-                : connection.writeLimits.dailyNodes}{' '}
-              节点
-              {' · '}创建脑图：{connection.allowCreateMap ? '可提交提案（需确认）' : '不允许'}
-            </p>
-            <p className="muted">
-              写入范围：
-              {connection.writeScopeMode === 'all'
-                ? '整图'
-                : connection.writeScopeBranches
-                    .map((branch) => writeScopeBranchLabel(maps, branch))
-                    .join('、') || '指定分支（未选择）'}
-            </p>
-            {connection.status === 'active' && connection.writeScopePaused && (
-              <div className="agent-warning">
-                <p>
-                  写入已暂停：授权分支根节点的位置已变化或节点已不存在。请确认新位置后恢复，或编辑写入范围重新选择。
-                </p>
-                <button disabled={!csrf} onClick={() => void confirmBranchPosition(connection)}>
-                  确认分支新位置并恢复写入
-                </button>
-              </div>
-            )}
-            {connection.status === 'active' &&
-              (editingId === connection.id ? (
-                <div className="agent-connection-settings">
-                  <label className="field-label" htmlFor={`agent-edit-scope-${connection.id}`}>
-                    编辑授权范围
-                  </label>
-                  <SelectField
-                    id={`agent-edit-scope-${connection.id}`}
-                    ariaLabel="编辑连接：授权范围"
-                    value={editScopeMode}
-                    onChange={(next) => setEditScopeMode(next === 'all' ? 'all' : 'specific')}
-                    options={[
-                      { value: 'specific', label: '指定脑图', description: '只授权手动选择的脑图' },
-                      {
-                        value: 'all',
-                        label: '全部脑图',
-                        description: '包含以后新建的脑图',
-                      },
-                    ]}
-                  />
-                  {editScopeMode === 'specific' ? (
-                    <div
-                      className="agent-map-list"
-                      role="group"
-                      aria-label="编辑连接：选择授权脑图"
-                    >
-                      {maps.map((map) => (
-                        <label key={map.id} className="agent-map-item">
-                          <input
-                            type="checkbox"
-                            checked={editMapIds.includes(map.id)}
-                            onChange={(event) =>
-                              setEditMapIds((current) =>
-                                event.target.checked
-                                  ? [...current, map.id]
-                                  : current.filter((id) => id !== map.id),
-                              )
-                            }
-                          />
-                          {map.title}
-                        </label>
-                      ))}
-                      {editMapIds
-                        .filter((id) => !maps.some((map) => map.id === id))
-                        .map((id) => (
-                          <label key={id} className="agent-map-item">
-                            <input
-                              type="checkbox"
-                              checked
-                              onChange={() =>
-                                setEditMapIds((current) =>
-                                  current.filter((candidate) => candidate !== id),
-                                )
-                              }
-                            />
-                            {mapTitle(id)}（已不在可选列表）
-                          </label>
-                        ))}
-                    </div>
-                  ) : (
-                    <p className="muted small">
-                      保存为全部脑图后，该连接会自动包含你以后新建的脑图。
-                    </p>
-                  )}
-                  <label className="field-label" htmlFor={`agent-edit-confirm-${connection.id}`}>
-                    读取确认方式
-                  </label>
-                  <SelectField
-                    id={`agent-edit-confirm-${connection.id}`}
-                    ariaLabel="编辑连接：读取确认方式"
-                    value={editConfirmMode}
-                    onChange={(next) =>
-                      setEditConfirmMode(next === 'direct' ? 'direct' : 'confirm')
-                    }
-                    options={[
-                      { value: 'direct', label: '授权范围内直接读取' },
-                      { value: 'confirm', label: '每次读取前在 Mindme 确认' },
-                    ]}
-                  />
-                  <label className="field-label" htmlFor={`agent-edit-expiry-${connection.id}`}>
-                    有效期
-                  </label>
-                  <SelectField
-                    id={`agent-edit-expiry-${connection.id}`}
-                    ariaLabel="编辑连接：有效期"
-                    value={editExpiry}
-                    onChange={(next) =>
-                      setEditExpiry(next as 'keep' | 'never' | '1' | '7' | '30' | '90')
-                    }
-                    options={[
-                      {
-                        value: 'keep',
-                        label: connection.expiresAt
-                          ? `保持当前（至 ${date(connection.expiresAt)}）`
-                          : '保持当前（长期有效）',
-                      },
-                      { value: 'never', label: '改为长期有效' },
-                      { value: '1', label: '改为 1 天内有效' },
-                      { value: '7', label: '改为 7 天内有效' },
-                      { value: '30', label: '改为 30 天内有效' },
-                      { value: '90', label: '改为 90 天内有效' },
-                    ]}
-                  />
-                  <p className="muted small">
-                    修改授权范围或读取确认方式会立即生效，并作废该连接待确认的读取和临时读取许可；超出新范围的待确认提案会转为冲突。原凭据继续有效。
-                  </p>
-                  <WriteScopeFields
-                    maps={maps}
-                    scopeMapIds={editScopeMode === 'all' ? null : editMapIds}
-                    mode={editWriteScopeMode}
-                    onModeChange={setEditWriteScopeMode}
-                    branches={editWriteScopeBranches}
-                    onChange={setEditWriteScopeBranches}
-                    prefix="编辑连接："
-                  />
-                  <label className="agent-check">
-                    <input
-                      type="checkbox"
-                      checked={editAllowCreateMap}
-                      onChange={(event) => setEditAllowCreateMap(event.target.checked)}
-                    />
-                    允许该连接提交创建新脑图提案（需在 Mindme 确认）
-                  </label>
-                  <p className="field-label">编辑写操作授权</p>
-                  <WritePolicyEditor
-                    value={editPolicy}
-                    onChange={setEditPolicy}
-                    prefix="编辑连接："
-                  />
-                  {editPolicy.delete !== 'off' && (
-                    <p className="agent-warning">
-                      删除会移除任意非根节点及其整棵子树，不进入回收站，只能靠历史版本恢复。
-                    </p>
-                  )}
-                  <div className="agent-row">
-                    <label className="field-label" htmlFor={`agent-edit-single-${connection.id}`}>
-                      单次最多节点数
-                    </label>
-                    <input
-                      id={`agent-edit-single-${connection.id}`}
-                      inputMode="numeric"
-                      placeholder="留空 = 不限"
-                      value={editSingleLimit}
-                      onChange={(event) => setEditSingleLimit(event.target.value)}
-                    />
-                    <label className="field-label" htmlFor={`agent-edit-daily-${connection.id}`}>
-                      每日最多节点数
-                    </label>
-                    <input
-                      id={`agent-edit-daily-${connection.id}`}
-                      inputMode="numeric"
-                      placeholder="留空 = 不限"
-                      value={editDailyLimit}
-                      onChange={(event) => setEditDailyLimit(event.target.value)}
-                    />
-                  </div>
-                  <div className="button-row">
-                    <button
-                      className="primary"
-                      disabled={!csrf}
-                      onClick={() => void saveConnectionSettings(connection)}
-                    >
-                      保存设置
-                    </button>
-                    <button onClick={() => setEditingId('')}>取消</button>
-                  </div>
-                </div>
-              ) : pendingRevoke === connection.id ? (
-                <div className="button-row">
-                  <button
-                    className="danger"
-                    disabled={!csrf}
-                    onClick={() => void revoke(connection)}
-                  >
-                    确认撤销
-                  </button>
-                  <button onClick={() => setPendingRevoke('')}>取消</button>
-                </div>
-              ) : pendingClear === connection.id ? (
-                <div>
-                  <p className="agent-warning">
-                    将清除连接「{connection.name}」的全部访问摘要（当前显示{' '}
-                    {entries.filter((entry) => entry.connectionId === connection.id).length} 条）。
-                    只清除记录，不撤销连接，也不影响授权。
-                  </p>
-                  <div className="button-row">
-                    <button
-                      className="danger"
-                      disabled={!csrf}
-                      onClick={() => void clearLog(connection.id)}
-                    >
-                      确认清除
-                    </button>
-                    <button onClick={() => setPendingClear('')}>取消</button>
-                  </div>
-                </div>
-              ) : (
-                <div className="button-row">
-                  <button disabled={!csrf} onClick={() => startEditConnection(connection)}>
-                    编辑设置
-                  </button>
-                  <button onClick={() => setPendingRevoke(connection.id)}>撤销连接</button>
-                  <button
-                    disabled={
-                      !csrf || !entries.some((entry) => entry.connectionId === connection.id)
-                    }
-                    onClick={() => setPendingClear(connection.id)}
-                  >
-                    清除此连接的访问摘要
-                  </button>
-                </div>
-              ))}
-          </div>
-        ))}
-      </section>
-
       <section className="agent-card">
         <h3>访问摘要（最近 {entries.length} 条，保留 30 天）</h3>
         <p className="muted">

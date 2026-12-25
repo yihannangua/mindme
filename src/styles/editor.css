@@ -7054,3 +7054,139 @@ button.primary:hover {
 .ai-branch-picker.is-open .ai-branch-toggle::after {
   content: '⌃';
 }
+
+/* ==== 2026-12-25 MCP：右侧统一连接管理，不再有底部重复列表 ==== */
+.agent-layout {
+  grid-template-columns: minmax(0, 1fr) 348px;
+  gap: 18px;
+}
+.agent-rail {
+  max-height: calc(86dvh - 220px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 3px;
+}
+.agent-rail::-webkit-scrollbar {
+  width: 5px;
+}
+.agent-rail::-webkit-scrollbar-thumb {
+  border-radius: 5px;
+  background: #cfdfd6;
+}
+.agent-rail .agent-connection {
+  margin: 0 0 10px;
+  padding: 12px 13px;
+  border: 1px solid #dfeae4;
+  border-radius: 12px;
+  background: #fff;
+}
+.agent-rail .agent-connection:first-of-type {
+  padding-top: 12px;
+  border-top: 1px solid #dfeae4;
+}
+.agent-rail .agent-connection p {
+  margin: 0 0 4px;
+  color: #6b8275;
+  font-size: 10.5px;
+  line-height: 1.55;
+}
+.agent-rail .agent-connection p:first-child {
+  margin-bottom: 5px;
+  color: #365a4a;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.agent-rail .agent-connection p:first-child b {
+  font-size: 13px;
+}
+.agent-rail .agent-connection .button-row {
+  gap: 5px;
+  margin-top: 8px;
+}
+.agent-rail .agent-connection .button-row button {
+  min-height: 28px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border-color: #cbdcd4;
+  background: #fff;
+  color: #4d6b5d;
+  font-size: 10.5px;
+}
+.agent-rail .agent-connection .button-row button.primary {
+  border-color: var(--green);
+  background: var(--green);
+  color: #fff;
+}
+.agent-rail .agent-connection .button-row button.danger {
+  border-color: #ead1cd;
+  color: var(--red);
+  background: #fff;
+}
+.agent-rail .agent-connection-settings {
+  margin-top: 9px;
+  padding-top: 9px;
+  border-top: 1px dashed var(--line);
+}
+.agent-rail .agent-connection-settings > .field-label {
+  display: block;
+  margin: 9px 0 4px;
+  color: #445d51;
+  font-size: 11.5px;
+}
+.agent-rail .agent-connection-settings > .field-label:first-child {
+  margin-top: 0;
+}
+.agent-rail .agent-connection-settings > .select-field {
+  margin: 0 0 6px;
+}
+.agent-rail .agent-connection-settings .agent-row {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 4px;
+  margin-top: 8px;
+}
+.agent-rail .agent-connection-settings .agent-row .field-label {
+  margin-bottom: 0;
+}
+.agent-rail .agent-connection-settings .agent-row input {
+  margin-bottom: 7px;
+}
+.agent-rail .agent-connection-settings .agent-check {
+  margin: 4px 0 8px;
+  font-size: 11px;
+}
+.agent-rail .agent-connection-settings .agent-policy-item {
+  grid-template-columns: 78px minmax(0, 1fr);
+  gap: 7px;
+  font-size: 11px;
+}
+.agent-rail .agent-connection-settings .agent-policy-seg button {
+  padding: 4px 7px;
+  font-size: 10.5px;
+}
+.agent-rail .agent-connection-settings .agent-map-list {
+  max-height: 140px;
+  padding: 7px 8px;
+}
+.agent-rail .agent-connection-settings .agent-map-item {
+  font-size: 11px;
+}
+.agent-rail .agent-connection-settings .agent-warning {
+  font-size: 10.5px;
+  line-height: 1.55;
+}
+.agent-rail .agent-rail-note {
+  padding-bottom: 4px;
+}
+@media (max-width: 860px) {
+  .agent-layout {
+    grid-template-columns: 1fr;
+  }
+  .agent-rail {
+    order: -1;
+    position: static;
+    max-height: none;
+    overflow: visible;
+    padding-right: 0;
+  }
+}

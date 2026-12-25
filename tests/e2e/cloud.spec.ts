@@ -519,6 +519,11 @@ test('MCP 连接默认开启并从侧栏打开授权界面', async ({ browser })
     await entry.click()
     await expect(page.getByRole('heading', { name: 'MCP 连接', exact: true })).toBeVisible()
     await expect(page.getByRole('heading', { name: '创建连接', exact: true })).toBeVisible()
+    await expect(page.locator('.agent-rail')).toBeVisible()
+    await expect(
+      page.locator('.agent-rail').getByRole('heading', { name: '已创建的连接', exact: true }),
+    ).toBeVisible()
+    await expect(page.getByRole('heading', { name: /^连接管理/ })).toHaveCount(0)
   } finally {
     await context.close()
   }
