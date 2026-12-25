@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { chooseOption } from './select-helpers'
 
 const node = (page: import('@playwright/test').Page, text: string) =>
   page.getByRole('button', { name: `节点 ${text}`, exact: true })
@@ -327,10 +328,11 @@ test('脑图分组支持新建、移动、折叠、重命名并在刷新后保�
   await expect(page.getByRole('button', { name: '折叠分组 工作', exact: true })).toBeVisible()
 
   await page.getByRole('button', { name: '•••', exact: true }).click()
-  await page
-    .getByRole('dialog')
-    .getByLabel('移动脑图到分组', { exact: true })
-    .selectOption({ label: '工作' })
+  await chooseOption(
+    page,
+    page.getByRole('dialog').getByLabel('移动脑图到分组', { exact: true }),
+    '工作',
+  )
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await expect(mapButton).toBeVisible()
 

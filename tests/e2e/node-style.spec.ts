@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { chooseOption } from './select-helpers'
 
 test('多选设置字体、字号和背景，可撤销重做并刷新保留', async ({ page }) => {
   await page.goto('/')
@@ -8,8 +9,8 @@ test('多选设置字体、字号和背景，可撤销重做并刷新保留', as
   await a.click()
   await b.click({ modifiers: ['Shift'] })
   await expect(page.locator('.mind-node.selected')).toHaveCount(2)
-  await page.getByLabel('字体', { exact: true }).selectOption('serif')
-  await page.getByLabel('字号', { exact: true }).selectOption('28')
+  await chooseOption(page, page.getByLabel('字体', { exact: true }), '衬线')
+  await chooseOption(page, page.getByLabel('字号', { exact: true }), '28 px')
   await page.getByRole('button', { name: '背景色 #273b48' }).click()
   for (const node of [a, b]) {
     await expect(node.locator('text.node-label')).toHaveCSS('font-size', '28px')
@@ -34,15 +35,15 @@ test('混合样式可统一设置、恢复默认，紧凑风格和中心主题�
   const root = page.getByRole('button', { name: '节点 我的第一个脑图', exact: true })
   const a = page.getByRole('button', { name: '节点 想要探索的事', exact: true })
   await root.click()
-  await page.getByLabel('字体', { exact: true }).selectOption('mono')
-  await page.getByLabel('字号', { exact: true }).selectOption('36')
+  await chooseOption(page, page.getByLabel('字体', { exact: true }), '等宽')
+  await chooseOption(page, page.getByLabel('字号', { exact: true }), '36 px')
   await page.getByRole('button', { name: '背景色 #fff6cb' }).click()
   await expect(root.locator('text.node-label')).toHaveCSS('fill', 'rgb(27, 41, 49)')
   await a.click({ modifiers: ['Alt'] })
-  await expect(page.getByLabel('字体', { exact: true })).toHaveValue('mixed')
-  await expect(page.getByLabel('字号', { exact: true })).toHaveValue('mixed')
-  await page.getByLabel('字体', { exact: true }).selectOption('sans')
-  await page.getByLabel('字号', { exact: true }).selectOption('18')
+  await expect(page.getByLabel('字体', { exact: true })).toContainText('多种字体')
+  await expect(page.getByLabel('字号', { exact: true })).toContainText('多种字号')
+  await chooseOption(page, page.getByLabel('字体', { exact: true }), '无衬线')
+  await chooseOption(page, page.getByLabel('字号', { exact: true }), '18 px')
   await page.getByRole('button', { name: '背景色 #e3f4e9' }).click()
   await page.getByRole('button', { name: '当前画布风格：经典' }).click()
   await page.getByRole('option', { name: '紧凑', exact: true }).click()
@@ -50,8 +51,8 @@ test('混合样式可统一设置、恢复默认，紧凑风格和中心主题�
     await expect(node.locator('text.node-label')).toHaveCSS('font-size', '18px')
     await expect(node.locator('rect').first()).toHaveCSS('fill', 'rgb(227, 244, 233)')
   }
-  await page.getByLabel('字体', { exact: true }).selectOption('')
-  await page.getByLabel('字号', { exact: true }).selectOption('')
+  await chooseOption(page, page.getByLabel('字体', { exact: true }), '默认字体')
+  await chooseOption(page, page.getByLabel('字号', { exact: true }), '默认字号')
   await page.getByRole('button', { name: '恢复默认', exact: true }).click()
   await expect(root.locator('text.node-label')).toHaveCSS('font-size', '16px')
   await expect(a.locator('text.node-label')).toHaveCSS('font-size', '11px')

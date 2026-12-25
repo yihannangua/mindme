@@ -247,6 +247,7 @@ export function Help({
       <Dialog
         title={guide === 'private' ? '本部署的 MCP 客户端配置指南' : 'MCP 客户端配置指南'}
         close={close}
+        size="reading"
         className="help-dialog"
       >
         <div className="help-guide">
@@ -288,7 +289,7 @@ export function Help({
     )
   }
   return (
-    <Dialog title="使用指南" close={close} className="help-dialog">
+    <Dialog title="使用指南" close={close} size="reading" className="help-dialog">
       <div className="help-center">
         <label className="help-search">
           <Search size={16} aria-hidden="true" />

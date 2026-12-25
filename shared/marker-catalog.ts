@@ -77,6 +77,28 @@ export const markerLabel = (category: MarkerCategory, value: string) => {
   return `${MARKER_CATEGORY_LABELS[category]} ${MARKER_VALUE_LABELS[category]?.[value] ?? value}`
 }
 
+const MARKER_COLOR_LABELS: Record<string, string> = {
+  red: '红',
+  orange: '橙',
+  blue: '蓝',
+  green: '绿',
+  purple: '紫',
+  teal: '青',
+  gray: '灰',
+}
+
+/** 图标清单里用的短名：红旗、橙星、蓝色人像、1 月……不出现原始 value。 */
+export const markerDisplayName = (category: MarkerCategory, value: string) => {
+  if (category === 'flag') return `${MARKER_COLOR_LABELS[value] ?? value}旗`
+  if (category === 'star') return `${MARKER_COLOR_LABELS[value] ?? value}星`
+  if (category === 'person') return `${MARKER_COLOR_LABELS[value] ?? value}色人像`
+  if (category === 'month') return `${Number(value)} 月`
+  if (category === 'arrow') return MARKER_VALUE_LABELS.arrow?.[value] ?? value
+  if (category === 'expression') return MARKER_VALUE_LABELS.expression?.[value] ?? value
+  if (category === 'symbol') return MARKER_VALUE_LABELS.symbol?.[value] ?? value
+  return markerLabel(category, value)
+}
+
 export const MARKER_CATALOG_VERSION = 'marker-catalog-v1'
 
 export interface AgentMarkerCatalogCategory {

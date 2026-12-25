@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { readFile } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
 import { expect, test, type BrowserContext, type Locator, type Page } from '@playwright/test'
+import { chooseOption } from './select-helpers'
 import { strToU8, zipSync } from 'fflate'
 
 // 与 playwright.node.config.ts 的 webServer 对应：Node 服务端 + 本地 mock provider。
@@ -370,9 +371,9 @@ test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提�
     await dialog.getByRole('button', { name: '获取模型列表' }).click()
     const modelSelect = dialog.getByRole('combobox', { name: '从已获取的模型列表选择默认模型' })
     await expect(modelSelect).toBeVisible()
-    await modelSelect.selectOption('mock-slow')
+    await chooseOption(page, modelSelect, 'mock-slow')
     await expect(dialog.getByLabel('模型连接默认模型', { exact: true })).toHaveValue('mock-slow')
-    await modelSelect.selectOption('mock-chat')
+    await chooseOption(page, modelSelect, 'mock-chat')
     await expect(dialog.getByLabel('模型连接默认模型', { exact: true })).toHaveValue('mock-chat')
     expect(await dialog.textContent()).not.toContain(e2eApiKey)
     const settingsResponse = await context.request.get(`${base}/api/ai/settings`)
@@ -450,7 +451,7 @@ test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提�
     await expect(panel.getByText(/回答依据：修订/)).toBeVisible()
     await expect(panel.getByText(/mock-chat · 思考跟随模型/)).toBeVisible()
     await expect(panel.locator('.ai-message.assistant .ai-message-head b').first()).toHaveText(
-      'mindme',
+      'Mindme AI',
     )
     const firstMarkdown = panel.locator('.ai-message.assistant .ai-markdown').first()
     await expect(firstMarkdown).toContainText('【想要探索的事】')
@@ -495,15 +496,22 @@ test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提�
     await expect(userCopy.locator('svg')).toHaveCount(1)
     await expect(userCopy).toHaveText('')
     const userBox = await userMessage.locator(':scope > .ai-message-box').boundingBox()
+    const userActionsBox = await userMessage
+      .locator(':scope > .ai-message-actions-user')
+      .boundingBox()
     const userCopyBox = await userCopy.boundingBox()
     const answerBox = await answerMessage.locator(':scope > .ai-message-box').boundingBox()
     const answerCopyBox = await answerCopy.boundingBox()
     expect(userBox).not.toBeNull()
+    expect(userActionsBox).not.toBeNull()
     expect(userCopyBox).not.toBeNull()
     expect(answerBox).not.toBeNull()
     expect(answerCopyBox).not.toBeNull()
     expect(userCopyBox!.y).toBeGreaterThanOrEqual(userBox!.y + userBox!.height - 1)
-    expect(Math.abs(userCopyBox!.x - userBox!.x)).toBeLessThan(2)
+    expect(userActionsBox!.x).toBeGreaterThanOrEqual(userBox!.x)
+    expect(
+      Math.abs(userActionsBox!.x + userActionsBox!.width - (userBox!.x + userBox!.width)),
+    ).toBeLessThan(2)
     expect(answerCopyBox!.y).toBeGreaterThanOrEqual(answerBox!.y + answerBox!.height - 1)
     expect(Math.abs(answerCopyBox!.x - answerBox!.x)).toBeLessThan(2)
     // 提问框与回答框之间留出放得下复制按钮的间距。
@@ -1119,21 +1127,13 @@ test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提�
     await expect(m2Dialog.getByLabel('每日调用次数上限')).toHaveValue('100')
     await expect(m2Dialog.getByLabel('单次最大输出 token 上限')).toHaveValue('384000')
     await expect(usageRegion.getByText(/今日已调用 \d+ \/ 100 次/)).toBeVisible()
-    await expect(m2Dialog.getByRole('combobox', { name: '写入策略：修改文字' })).toHaveValue(
-      'confirm',
-    )
-    await expect(m2Dialog.getByRole('combobox', { name: '写入策略：新增节点' })).toHaveValue(
-      'confirm',
-    )
-    await expect(m2Dialog.getByRole('combobox', { name: '写入策略：删除节点' })).toHaveValue(
-      'confirm',
-    )
-    await expect(m2Dialog.getByRole('combobox', { name: '写入策略：移动节点' })).toHaveValue(
-      'confirm',
-    )
-    await expect(m2Dialog.getByRole('combobox', { name: '写入策略：设置图标' })).toHaveValue(
-      'confirm',
-    )
+    for (const label of ['修改文字', '新增节点', '删除节点', '移动节点', '设置图标']) {
+      await expect(
+        m2Dialog
+          .getByRole('group', { name: `写入策略：${label}` })
+          .getByRole('button', { name: '需确认', exact: true }),
+      ).toHaveAttribute('aria-pressed', 'true')
+    }
     await expect(m2Dialog.getByLabel('单次自动写入节点上限')).toHaveValue('500')
     await expect(m2Dialog.getByLabel('每日自动写入节点上限')).toHaveValue('1000')
     await m2Dialog.getByRole('button', { name: '关闭对话框' }).click()
@@ -1167,7 +1167,10 @@ test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提�
     // M2 auto：设置修改文字为自动应用 → 模型 tool_call → 直接应用并记账。
     await panelAfterReload.getByRole('button', { name: '模型设置', exact: true }).click()
     m2Dialog = page.getByRole('dialog')
-    await m2Dialog.getByRole('combobox', { name: '写入策略：修改文字' }).selectOption('auto')
+    await m2Dialog
+      .getByRole('group', { name: '写入策略：修改文字' })
+      .getByRole('button', { name: '自动应用', exact: true })
+      .click()
     await expect(m2Dialog.getByText(/自动应用风险提示/)).toBeVisible()
     await m2Dialog.getByRole('button', { name: '保存写入设置' }).click()
     await expect(m2Dialog.getByText('已保存写入授权与限额')).toBeVisible()
@@ -1187,7 +1190,10 @@ test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提�
     await panelAfterReload.getByRole('button', { name: '模型设置', exact: true }).click()
     m2Dialog = page.getByRole('dialog')
     await expect(m2Dialog.getByText(/今日已用 1 \/ 1000/)).toBeVisible()
-    await m2Dialog.getByRole('combobox', { name: '写入策略：修改文字' }).selectOption('confirm')
+    await m2Dialog
+      .getByRole('group', { name: '写入策略：修改文字' })
+      .getByRole('button', { name: '需确认', exact: true })
+      .click()
     await m2Dialog.getByRole('button', { name: '保存写入设置' }).click()
     await expect(m2Dialog.getByText('已保存写入授权与限额')).toBeVisible()
     await m2Dialog.getByRole('button', { name: '关闭对话框' }).click()
@@ -1211,7 +1217,10 @@ test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提�
     // M2 off：写入策略「不允许」时服务端拒绝，模型不能越过，界面给出可读提示。
     await panelAfterReload.getByRole('button', { name: '模型设置', exact: true }).click()
     m2Dialog = page.getByRole('dialog')
-    await m2Dialog.getByRole('combobox', { name: '写入策略：修改文字' }).selectOption('off')
+    await m2Dialog
+      .getByRole('group', { name: '写入策略：修改文字' })
+      .getByRole('button', { name: '不允许', exact: true })
+      .click()
     await m2Dialog.getByRole('button', { name: '保存写入设置' }).click()
     await expect(m2Dialog.getByText('已保存写入授权与限额')).toBeVisible()
     await m2Dialog.getByRole('button', { name: '关闭对话框' }).click()
@@ -1643,6 +1652,80 @@ test('阶段2 P1：完整用量历史可查看、导出 CSV 并清理今天以�
       await context.request.get(`${base}/api/ai/usage?limit=1&offset=0`)
     ).json()) as Record<string, any>
     expect(afterUsage.total).toBeLessThanOrEqual(beforeUsage.total)
+  } finally {
+    await context.close()
+  }
+})
+
+test('AI 上下文确认块在底部显示主选区、额外分支与合计', async ({ browser }) => {
+  test.setTimeout(120000)
+  const context = await browser.newContext()
+  try {
+    const login = await context.request.post(`${base}/auth/dev-login`, {
+      headers: { origin: base },
+      data: {},
+    })
+    expect(login.status()).toBe(200)
+    const page = await context.newPage()
+    await page.goto(base)
+    await expect(page.getByRole('button', { name: '已同步', exact: true })).toBeVisible({
+      timeout: 20000,
+    })
+    const title = `上下文确认-${Date.now()}`
+    await page.getByRole('button', { name: '新建脑图', exact: true }).first().click()
+    await page.getByLabel('脑图名称', { exact: true }).fill(title)
+    await page.getByRole('button', { name: '创建脑图', exact: true }).click()
+    await expect(page.getByRole('tab', { name: title, exact: true })).toBeVisible({
+      timeout: 20000,
+    })
+    const root = page.getByRole('button', { name: `节点 ${title}`, exact: true })
+    for (const label of ['想要探索的事', '参加登陆火星计划', '梳理收入与储蓄计划']) {
+      await root.click()
+      await page.keyboard.press('Tab')
+      const fresh = page.getByRole('button', { name: '节点 新主题', exact: true })
+      await expect(fresh).toHaveClass(/selected/)
+      await fresh.dblclick()
+      const editor = page.getByLabel('编辑节点文字', { exact: true })
+      await editor.fill(label)
+      await editor.press('Enter')
+      await expect(page.getByRole('button', { name: `节点 ${label}`, exact: true })).toBeVisible()
+    }
+
+    await page.getByRole('button', { name: '节点 想要探索的事', exact: true }).click()
+    await page.getByRole('button', { name: 'AI 助手', exact: true }).click()
+    const panel = page.getByRole('complementary', { name: 'AI 助手面板' })
+    const confirm = panel.locator('.ai-context-confirm')
+    await expect(confirm).toBeVisible()
+    await expect(confirm).toContainText('本次提问基于所选：')
+    await expect(confirm).toContainText('《想要探索的事》')
+    await expect(confirm).toContainText('及其所有子节点')
+    await expect(confirm).toContainText('将发送')
+    await expect(confirm).toContainText(/个节点/)
+
+    await panel.locator('.ai-branch-toggle').click()
+    const search = panel.getByLabel('搜索其他分支节点', { exact: true })
+    await search.fill('计划')
+    await expect(panel.locator('.ai-branch-candidate')).toHaveCount(2)
+    await panel.locator('.ai-branch-candidate').filter({ hasText: '参加登陆火星计划' }).click()
+    await expect(panel.locator('.ai-branch-toggle')).toHaveAttribute('aria-expanded', 'true')
+    await search.fill('计划')
+    await panel.locator('.ai-branch-candidate').filter({ hasText: '梳理收入与储蓄计划' }).click()
+
+    await expect(confirm).toContainText('另外加入的分支')
+    await expect(confirm).toContainText('参加登陆火星计划')
+    await expect(confirm).toContainText('梳理收入与储蓄计划')
+    await expect(panel.locator('.ai-extra-list li')).toHaveCount(2)
+
+    const order = await panel.evaluate((element) => {
+      const summary = element.querySelector('.ai-context-confirm')
+      const picker = element.querySelector('.ai-branch-picker')
+      return !!(
+        summary &&
+        picker &&
+        summary.getBoundingClientRect().top > picker.getBoundingClientRect().top
+      )
+    })
+    expect(order).toBe(true)
   } finally {
     await context.close()
   }

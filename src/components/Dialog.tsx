@@ -1,16 +1,19 @@
 import { useEffect, useRef, type ReactNode } from 'react'
 import { X } from 'lucide-react'
+type DialogSize = 'sm' | 'md' | 'lg' | 'reading'
 export function Dialog({
   title,
   close,
   children,
-  wide = false,
+  size = 'sm',
+  description,
   className,
 }: {
   title: string
   close: () => void
   children: ReactNode
-  wide?: boolean
+  size?: DialogSize
+  description?: string
   className?: string
 }) {
   const ref = useRef<HTMLDialogElement>(null)
@@ -25,7 +28,7 @@ export function Dialog({
   }, [])
   return (
     <dialog
-      className={['dialog', wide && 'wide', className].filter(Boolean).join(' ')}
+      className={['dialog', `dialog-${size}`, className].filter(Boolean).join(' ')}
       ref={ref}
       onCancel={(event) => {
         event.preventDefault()
@@ -45,7 +48,10 @@ export function Dialog({
       }}
     >
       <header>
-        <h2>{title}</h2>
+        <div className="dialog-heading">
+          <h2>{title}</h2>
+          {description && <p className="dialog-description">{description}</p>}
+        </div>
         <button aria-label="关闭对话框" onClick={close}>
           <X size={18} />
         </button>

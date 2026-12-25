@@ -5,6 +5,7 @@ import {
   MarkerUsageStorage,
   markerLabel,
 } from '../../src/persistence/marker-usage'
+import { markerDisplayName } from '../../shared/marker-catalog'
 
 function storage(value?: string) {
   const values = new Map<string, string>()
@@ -94,6 +95,13 @@ describe('常用图标本机偏好', () => {
     expect(markerLabel('arrow', 'up')).toBe('箭头 向上')
     expect(markerLabel('symbol', 'plus')).toBe('符号 加号')
     expect(markerLabel('month', '1')).toBe('月份 1')
+    expect(markerDisplayName('flag', 'red')).toBe('红旗')
+    expect(markerDisplayName('star', 'orange')).toBe('橙星')
+    expect(markerDisplayName('person', 'blue')).toBe('蓝色人像')
+    expect(markerDisplayName('month', '1')).toBe('1 月')
+    expect(markerDisplayName('arrow', 'up')).toBe('向上')
+    expect(markerDisplayName('expression', 'smile')).toBe('微笑')
+    expect(markerDisplayName('symbol', 'plane')).toBe('飞机')
     expect(visibleMarkerValues('priority')).toEqual(['1', '2', '3', '4', '5', '6', '7', '8', '9'])
   })
 })

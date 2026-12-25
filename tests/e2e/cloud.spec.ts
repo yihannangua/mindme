@@ -1,5 +1,6 @@
 import { writeFile } from 'node:fs/promises'
 import { expect, test, type BrowserContext } from '@playwright/test'
+import { chooseOption } from './select-helpers'
 const base = process.env.MINDME_TEST_ORIGIN ?? 'http://localhost:8791'
 async function login(context: BrowserContext) {
   const response = await context.request.post(`${base}/auth/dev-login`, {
@@ -29,8 +30,8 @@ test('节点字体、字号和背景跨设备同步并在重新打开后保留',
     await pageA.getByLabel('脑图名称').fill(title)
     await pageA.getByRole('button', { name: '创建脑图', exact: true }).click()
     await pageA.getByRole('button', { name: `节点 ${title}`, exact: true }).click()
-    await pageA.getByLabel('字体', { exact: true }).selectOption('serif')
-    await pageA.getByLabel('字号', { exact: true }).selectOption('30')
+    await chooseOption(pageA, pageA.getByLabel('字体', { exact: true }), '衬线')
+    await chooseOption(pageA, pageA.getByLabel('字号', { exact: true }), '30 px')
     await pageA.getByRole('button', { name: '背景色 #273b48' }).click()
     await expect(pageA.getByRole('button', { name: '已同步', exact: true })).toBeVisible({
       timeout: 20000,
@@ -44,7 +45,7 @@ test('节点字体、字号和背景跨设备同步并在重新打开后保留',
     await expect(root.locator('text.node-label')).toHaveCSS('font-size', '30px')
     await expect(root.locator('rect').first()).toHaveCSS('fill', 'rgb(39, 59, 72)')
     await root.click()
-    await expect(pageB.getByLabel('字体', { exact: true })).toHaveValue('serif')
+    await expect(pageB.getByLabel('字体', { exact: true })).toContainText('衬线')
     await pageB.reload()
     await expect(root.locator('text.node-label')).toHaveCSS('font-size', '30px')
     await expect(root.locator('rect').first()).toHaveCSS('fill', 'rgb(39, 59, 72)')
@@ -518,6 +519,141 @@ test('MCP 连接默认开启并从侧栏打开授权界面', async ({ browser })
     await entry.click()
     await expect(page.getByRole('heading', { name: 'MCP 连接', exact: true })).toBeVisible()
     await expect(page.getByRole('heading', { name: '创建连接', exact: true })).toBeVisible()
+    await expect(page.locator('.agent-rail')).toBeVisible()
+    await expect(
+      page.locator('.agent-rail').getByRole('heading', { name: '已创建的连接', exact: true }),
+    ).toBeVisible()
+    await expect(page.getByRole('heading', { name: /^连接管理/ })).toHaveCount(0)
+  } finally {
+    await context.close()
+  }
+})
+test('MCP 可设置图标清单显示真实图标与中文名称并支持搜索', async ({ browser }) => {
+  const context = await browser.newContext()
+  try {
+    await login(context)
+    const page = await context.newPage()
+    await page.goto(base)
+    await expect(page.getByRole('button', { name: '已同步', exact: true })).toBeVisible({
+      timeout: 20000,
+    })
+    await page.getByRole('button', { name: 'MCP 连接', exact: true }).click()
+    await page.getByRole('button', { name: /可设置的图标清单/ }).click()
+    const dialog = page.locator('.marker-catalog-dialog')
+    await expect(dialog).toBeVisible()
+    await expect(dialog.getByRole('tab', { name: /符号/ })).toHaveAttribute('aria-selected', 'true')
+    await expect(dialog.locator('.marker-catalog-card')).toHaveCount(26)
+    await expect(dialog.locator('.marker-catalog-glyph svg')).toHaveCount(26)
+    await expect(dialog.locator('.marker-catalog-card').first()).toContainText('加号')
+    await dialog.getByLabel('搜索图标名称或符号').fill('飞机')
+    await expect(dialog.locator('.marker-catalog-card')).toHaveCount(1)
+    await expect(dialog.locator('.marker-catalog-card')).toContainText('飞机')
+    await dialog.getByRole('tab', { name: /表情/ }).click()
+    await expect(dialog.locator('.marker-catalog-card')).toHaveCount(7)
+    await expect(dialog.locator('.marker-catalog-card').first()).toContainText('微笑')
+    await expect(dialog.locator('.marker-catalog-glyph svg')).toHaveCount(7)
+  } finally {
+    await context.close()
+  }
+})
+
+test('MCP 连接指定分支按需搜索：跨脑图、逐字筛选、点选与去重', async ({ browser }) => {
+  const context = await browser.newContext()
+  try {
+    const session = await login(context)
+    const headers = { origin: base, 'X-CSRF-Token': session.csrf }
+    const sync = (since: number, operations: unknown[]) =>
+      context.request.post(`${base}/api/sync`, {
+        headers,
+        data: { schemaVersion: 1, since, operations },
+      })
+    const initial = await (await sync(0, [])).json()
+    const { createMap, makeNode } = await import('../../src/domain/model')
+    const { diffSpace } = await import('../../src/domain/operations')
+    const now = Date.now()
+    const token = String(now)
+    const titleA = `写分支搜索-${token}`
+    const titleB = `写分支搜索B-${token}`
+    let space = createMap(initial.space, titleA, { now, id: () => crypto.randomUUID() })
+    const mapA = Object.values(space.maps).find((candidate) => candidate.title === titleA)!
+    const buy = crypto.randomUUID()
+    const budget = crypto.randomUUID()
+    space.maps[mapA.id].nodes[buy] = makeNode(buy, mapA.rootId, `苹果${token}采购`, 0)
+    space.maps[mapA.id].nodes[budget] = makeNode(budget, mapA.rootId, `苹果${token}采购预算`, 1)
+    space = createMap(space, titleB, { now: now + 1, id: () => crypto.randomUUID() })
+    const mapB = Object.values(space.maps).find((candidate) => candidate.title === titleB)!
+    const sell = crypto.randomUUID()
+    space.maps[mapB.id].nodes[sell] = makeNode(sell, mapB.rootId, `苹果${token}销售`, 0)
+    const created = await sync(initial.seq, [
+      {
+        schemaVersion: 1,
+        opId: crypto.randomUUID(),
+        stamp: { deviceId: crypto.randomUUID(), deviceSeq: 1, at: now, uncertainty: 0 },
+        baseRevision: initial.seq,
+        state: 'pending',
+        attempts: 0,
+        changes: diffSpace(initial.space, space),
+      },
+    ])
+    expect(created.status()).toBe(200)
+
+    const page = await context.newPage()
+    await page.goto(base)
+    await expect(page.getByRole('button', { name: '已同步', exact: true })).toBeVisible({
+      timeout: 20000,
+    })
+    await page.getByRole('button', { name: 'MCP 连接', exact: true }).click()
+    const dialog = page.getByRole('dialog')
+    const range = dialog.getByLabel('创建连接：写入范围', { exact: true })
+    await expect(range).toContainText('整图')
+    await expect(dialog.getByLabel('创建连接：搜索写入分支', { exact: true })).toHaveCount(0)
+    await dialog.getByRole('checkbox', { name: titleA, exact: true }).check()
+    await chooseOption(page, range, /^指定分支/)
+    const search = dialog.getByLabel('创建连接：搜索写入分支', { exact: true })
+    await expect(search).toBeVisible()
+
+    await search.fill(`苹果${token}`)
+    const results = dialog.getByRole('list', { name: '创建连接：写入分支搜索结果' })
+    await expect(results.getByRole('button')).toHaveCount(2)
+    await expect(results.getByRole('button', { name: new RegExp(`苹果${token}销售`) })).toHaveCount(
+      0,
+    )
+    await dialog.getByRole('checkbox', { name: titleB, exact: true }).check()
+    await expect(results.getByRole('button')).toHaveCount(3)
+    await search.fill(`苹果${token}采`)
+    await expect(results.getByRole('button')).toHaveCount(2)
+
+    const pick = results.getByRole('button', {
+      name: new RegExp(`选择写入分支：苹果${token}采购（`),
+    })
+    await expect(pick).not.toContainText('添加')
+    await expect(pick.locator('button')).toHaveCount(0)
+    await expect(pick.locator('.agent-branch-result-plus')).toHaveCSS('border-top-style', 'none')
+    await expect(pick.locator('.agent-branch-result-plus')).toHaveCSS(
+      'background-color',
+      'rgba(0, 0, 0, 0)',
+    )
+    await pick.click()
+    const chosen = dialog.getByRole('list', { name: '创建连接：已选写入分支' })
+    await expect(chosen.locator('li')).toHaveCount(1)
+    await expect(chosen.locator('.agent-branch-remove').first()).not.toContainText('移除')
+    await expect(pick).toBeDisabled()
+
+    await search.fill('销售')
+    const pickB = results.getByRole('button', {
+      name: new RegExp(`选择写入分支：苹果${token}销售（`),
+    })
+    await pickB.click()
+    await expect(chosen.locator('li')).toHaveCount(2)
+
+    await search.fill(`并无此节点文字${token}`)
+    await expect(
+      dialog.getByRole('region', { name: '创建连接：写入分支搜索结果区' }),
+    ).toContainText('没有找到')
+    await chooseOption(page, range, /^整图/)
+    await expect(search).toHaveCount(0)
+    await chooseOption(page, range, /^指定分支/)
+    await expect(search).toBeVisible()
   } finally {
     await context.close()
   }
@@ -691,7 +827,10 @@ test('MCP 连接的写操作授权可在授权后编辑，并按 auto 策略直�
     const card = page.locator('.agent-connection').filter({ hasText: connectionName })
     await expect(card).toBeVisible()
     await card.getByRole('button', { name: '编辑设置', exact: true }).click()
-    await card.getByLabel('编辑连接：新增节点执行方式').selectOption('auto')
+    await card
+      .getByRole('group', { name: '编辑连接：新增节点执行方式' })
+      .getByRole('button', { name: '自动', exact: true })
+      .click()
     await card.getByLabel('单次最多节点数').fill('2')
     await card.getByLabel('每日最多节点数').fill('4')
     await card.getByRole('button', { name: '保存设置', exact: true }).click()
@@ -811,10 +950,10 @@ test('MCP 连接可改范围等设置，越界提案显示为冲突', async ({ b
     await expect(card).toContainText('创建于')
     await card.getByRole('button', { name: '编辑设置', exact: true }).click()
     await expect(card.getByText(/保存为全部脑图后，该连接会自动包含你以后新建的脑图/)).toBeVisible()
-    await card.getByLabel('编辑连接：授权范围').selectOption('specific')
+    await chooseOption(page, card.getByLabel('编辑连接：授权范围'), /^指定脑图/)
     await card.getByRole('checkbox', { name: titleA, exact: true }).check()
-    await card.getByLabel('编辑连接：读取确认方式').selectOption('confirm')
-    await card.getByLabel('编辑连接：有效期').selectOption('7')
+    await chooseOption(page, card.getByLabel('编辑连接：读取确认方式'), '每次读取前在 Mindme 确认')
+    await chooseOption(page, card.getByLabel('编辑连接：有效期'), '改为 7 天内有效')
     await card.getByRole('button', { name: '保存设置', exact: true }).click()
     await expect(card.getByRole('button', { name: '编辑设置', exact: true })).toBeVisible({
       timeout: 20000,
@@ -1030,10 +1169,15 @@ test('MCP 连接分支写入范围：设置、越界拒绝、分支移动暂停�
     await expect(card).toBeVisible({ timeout: 20000 })
     await expect(card).toContainText('写入范围：整图')
     await card.getByRole('button', { name: '编辑设置', exact: true }).click()
-    await card.getByLabel('编辑连接：写入范围', { exact: true }).selectOption('branch')
-    await card
-      .getByLabel('编辑连接：添加写入分支', { exact: true })
-      .selectOption(`${map.id}:${branchId}`)
+    await expect(card.getByLabel('编辑连接：搜索写入分支', { exact: true })).toHaveCount(0)
+    await chooseOption(page, card.getByLabel('编辑连接：写入范围', { exact: true }), /^指定分支/)
+    await card.getByLabel('编辑连接：搜索写入分支', { exact: true }).fill('允许分支')
+    const branchResults = card.getByRole('list', { name: '编辑连接：写入分支搜索结果' })
+    await expect(branchResults.getByRole('button', { name: /允许分支/ })).toBeVisible()
+    await branchResults.getByRole('button', { name: /允许分支/ }).click()
+    await expect(card.getByRole('list', { name: '编辑连接：已选写入分支' })).toContainText(
+      '允许分支',
+    )
     await card.getByRole('button', { name: '保存设置', exact: true }).click()
     await expect(card.getByRole('button', { name: '编辑设置', exact: true })).toBeVisible({
       timeout: 20000,
