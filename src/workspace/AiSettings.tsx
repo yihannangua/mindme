@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Dialog } from '../components/Dialog'
+import { SelectField } from '../components/SelectField'
 import {
   AI_WRITE_MODE_LABELS,
   AI_WRITE_OPERATIONS,
@@ -492,23 +493,24 @@ export function AiSettings({ close, csrf, notify }: Props) {
                   placeholder={form.id ? '不修改请留空' : '只写不回显'}
                 />
               </label>
-              <label className="field-label">
+              <div className="field-label">
                 默认模型（可从已获取的列表选择，或直接手填）
                 {editingProvider && editingProvider.models.length > 0 && (
-                  <select
-                    aria-label="从已获取的模型列表选择默认模型"
+                  <SelectField
+                    ariaLabel="从已获取的模型列表选择默认模型"
                     value={
                       editingProvider.models.includes(form.defaultModel) ? form.defaultModel : ''
                     }
-                    onChange={(event) => setForm({ ...form, defaultModel: event.target.value })}
-                  >
-                    <option value="">从已获取的模型中选择…</option>
-                    {editingProvider.models.map((model) => (
-                      <option key={model} value={model}>
-                        {model}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(next) => setForm({ ...form, defaultModel: next })}
+                    searchable
+                    options={[
+                      { value: '', label: '从已获取的模型中选择…' },
+                      ...editingProvider.models.map((model) => ({
+                        value: model,
+                        label: model,
+                      })),
+                    ]}
+                  />
                 )}
                 <input
                   aria-label="模型连接默认模型"
@@ -517,7 +519,7 @@ export function AiSettings({ close, csrf, notify }: Props) {
                   onChange={(event) => setForm({ ...form, defaultModel: event.target.value })}
                   placeholder="例如 deepseek-flash"
                 />
-              </label>
+              </div>
               <label className="ai-check">
                 <input
                   type="checkbox"

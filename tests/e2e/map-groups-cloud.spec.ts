@@ -1,4 +1,5 @@
 import { expect, test, type BrowserContext } from '@playwright/test'
+import { chooseOption } from './select-helpers'
 const base = process.env.MINDME_TEST_ORIGIN ?? 'http://localhost:8792'
 async function login(context: BrowserContext) {
   const response = await context.request.post(`${base}/auth/dev-login`, {
@@ -77,10 +78,11 @@ test('脑图分组名称和归属跨设备同步，折叠状态保留本机', as
       pageA.getByRole('button', { name: `折叠分组 ${groupName}`, exact: true }),
     ).toBeVisible()
     await pageA.getByRole('button', { name: '•••', exact: true }).click()
-    await pageA
-      .getByRole('dialog')
-      .getByLabel('移动脑图到分组', { exact: true })
-      .selectOption({ label: groupName })
+    await chooseOption(
+      pageA,
+      pageA.getByRole('dialog').getByLabel('移动脑图到分组', { exact: true }),
+      groupName,
+    )
     await expect(pageA.getByRole('dialog')).toHaveCount(0)
     await pageB.goto(base)
     const groupB = pageB.getByRole('group', { name: `分组 ${groupName}`, exact: true })

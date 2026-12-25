@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Check, Copy, Plus, ShieldCheck, X, XCircle } from 'lucide-react'
 import { Dialog } from '../components/Dialog'
+import { SelectField } from '../components/SelectField'
+import { MarkerCatalogDialog } from './MarkerCatalogDialog'
 import { markerCategoryLabel, markerLabel } from '../persistence/marker-usage'
 import type { MarkerCategory, MindMap, MindNode } from '../domain/types'
 import { agentMarkerCatalog } from '../../shared/marker-catalog'
@@ -219,15 +221,16 @@ function WriteScopeFields({
       <label className="field-label agent-write-scope-title" htmlFor={id}>
         写入范围
       </label>
-      <select
+      <SelectField
         id={id}
-        aria-label={`${prefix}写入范围`}
+        ariaLabel={`${prefix}写入范围`}
         value={mode}
-        onChange={(event) => onModeChange(event.target.value === 'branch' ? 'branch' : 'all')}
-      >
-        <option value="all">整图（授权脑图内任意节点）</option>
-        <option value="branch">指定分支（仅所选节点及其后代）</option>
-      </select>
+        onChange={(next) => onModeChange(next === 'branch' ? 'branch' : 'all')}
+        options={[
+          { value: 'all', label: '整图', description: '授权脑图内任意节点' },
+          { value: 'branch', label: '指定分支', description: '仅所选节点及其后代' },
+        ]}
+      />
       <p className="muted small">
         读取范围仍是授权的整张脑图；指定分支只限制五类写入。分支按稳定节点 ID 记录；若分支根节点在
         Mindme 中被移动，写入会暂停，确认新位置后才恢复。
@@ -636,6 +639,7 @@ export function AgentConnections({
   const [proposals, setProposals] = useState<ProposalView[]>([])
   const [conflicts, setConflicts] = useState<ConflictView[]>([])
   const [drafts, setDrafts] = useState<Record<string, ProposalDraftItem[]>>({})
+  const [markerCatalogOpen, setMarkerCatalogOpen] = useState(false)
   const [error, setError] = useState('')
   const [credential, setCredential] = useState('')
   const [pendingRevoke, setPendingRevoke] = useState('')
@@ -1000,33 +1004,37 @@ export function AgentConnections({
                     onChange={(event) => setName(event.target.value)}
                   />
                 </label>
-                <label className="agent-field" htmlFor="agent-client">
+                <div className="agent-field">
                   <span className="field-label">客户端</span>
-                  <select
+                  <SelectField
                     id="agent-client"
+                    ariaLabel="客户端"
                     value={clientType}
-                    onChange={(event) => setClientType(event.target.value)}
-                  >
-                    <option value="pi">Pi Agent</option>
-                    <option value="codex">Codex</option>
-                    <option value="dsh">DeepSeek Harness</option>
-                    <option value="other">其他</option>
-                  </select>
-                </label>
-                <label className="agent-field" htmlFor="agent-expiry">
+                    onChange={setClientType}
+                    options={[
+                      { value: 'pi', label: 'Pi Agent' },
+                      { value: 'codex', label: 'Codex' },
+                      { value: 'dsh', label: 'DeepSeek Harness' },
+                      { value: 'other', label: '其他' },
+                    ]}
+                  />
+                </div>
+                <div className="agent-field">
                   <span className="field-label">有效期</span>
-                  <select
+                  <SelectField
                     id="agent-expiry"
+                    ariaLabel="有效期"
                     value={expiresInDays}
-                    onChange={(event) => setExpiresInDays(event.target.value)}
-                  >
-                    <option value="">长期有效</option>
-                    <option value="1">1 天</option>
-                    <option value="7">7 天</option>
-                    <option value="30">30 天</option>
-                    <option value="90">90 天</option>
-                  </select>
-                </label>
+                    onChange={setExpiresInDays}
+                    options={[
+                      { value: '', label: '长期有效', description: '可随时撤销' },
+                      { value: '1', label: '1 天' },
+                      { value: '7', label: '7 天' },
+                      { value: '30', label: '30 天' },
+                      { value: '90', label: '90 天' },
+                    ]}
+                  />
+                </div>
               </div>
             </section>
 
@@ -1039,19 +1047,23 @@ export function AgentConnections({
                 </span>
               </div>
               <p className="agent-field-help">选择此连接可以读取的已同步脑图。之后仍可修改范围。</p>
-              <label className="agent-field" htmlFor="agent-scope">
+              <div className="agent-field">
                 <span className="field-label">选择范围</span>
-                <select
+                <SelectField
                   id="agent-scope"
+                  ariaLabel="授权范围"
                   value={scopeMode}
-                  onChange={(event) =>
-                    setScopeMode(event.target.value === 'all' ? 'all' : 'specific')
-                  }
-                >
-                  <option value="specific">指定脑图</option>
-                  <option value="all">全部脑图（包含以后新建的脑图）</option>
-                </select>
-              </label>
+                  onChange={(next) => setScopeMode(next === 'all' ? 'all' : 'specific')}
+                  options={[
+                    { value: 'specific', label: '指定脑图', description: '只授权手动选择的脑图' },
+                    {
+                      value: 'all',
+                      label: '全部脑图',
+                      description: '包含以后新建的脑图',
+                    },
+                  ]}
+                />
+              </div>
               {scopeMode === 'specific' ? (
                 <div className="agent-map-list" role="group" aria-label="选择授权脑图">
                   {maps.length === 0 && <p className="muted">当前没有可授权的脑图。</p>}
@@ -1155,22 +1167,21 @@ export function AgentConnections({
             </section>
 
             <section className="agent-subsection">
-              <details className="agent-marker-help">
-                <summary>
+              <button
+                type="button"
+                className="agent-marker-entry"
+                aria-haspopup="dialog"
+                onClick={() => setMarkerCatalogOpen(true)}
+              >
+                <span>
                   可设置的图标清单（{markerCatalog.categories.length} 类 /{' '}
                   {markerCatalog.totalValues} 个）
-                </summary>
-                <p className="muted small">{markerCatalog.usage}</p>
-                {markerCatalog.categories.map((category) => (
-                  <p key={category.category} className="muted small">
-                    <b>{category.label}</b>：
-                    {category.values.map((value) => value.label).join('、')}
-                  </p>
-                ))}
-                <p className="muted small">
-                  MCP 连接可通过工具 mindme_get_marker_catalog 获取同一目录。
-                </p>
-              </details>
+                </span>
+                <span aria-hidden="true">查看图标 →</span>
+              </button>
+              <p className="agent-field-help">
+                MCP 连接可通过工具 mindme_get_marker_catalog 获取同一目录。
+              </p>
               <label className="agent-check">
                 <input
                   type="checkbox"
@@ -1471,17 +1482,20 @@ export function AgentConnections({
                   <label className="field-label" htmlFor={`agent-edit-scope-${connection.id}`}>
                     编辑授权范围
                   </label>
-                  <select
+                  <SelectField
                     id={`agent-edit-scope-${connection.id}`}
-                    aria-label="编辑连接：授权范围"
+                    ariaLabel="编辑连接：授权范围"
                     value={editScopeMode}
-                    onChange={(event) =>
-                      setEditScopeMode(event.target.value === 'all' ? 'all' : 'specific')
-                    }
-                  >
-                    <option value="specific">指定脑图</option>
-                    <option value="all">全部脑图（包含以后新建的脑图）</option>
-                  </select>
+                    onChange={(next) => setEditScopeMode(next === 'all' ? 'all' : 'specific')}
+                    options={[
+                      { value: 'specific', label: '指定脑图', description: '只授权手动选择的脑图' },
+                      {
+                        value: 'all',
+                        label: '全部脑图',
+                        description: '包含以后新建的脑图',
+                      },
+                    ]}
+                  />
                   {editScopeMode === 'specific' ? (
                     <div
                       className="agent-map-list"
@@ -1529,41 +1543,42 @@ export function AgentConnections({
                   <label className="field-label" htmlFor={`agent-edit-confirm-${connection.id}`}>
                     读取确认方式
                   </label>
-                  <select
+                  <SelectField
                     id={`agent-edit-confirm-${connection.id}`}
-                    aria-label="编辑连接：读取确认方式"
+                    ariaLabel="编辑连接：读取确认方式"
                     value={editConfirmMode}
-                    onChange={(event) =>
-                      setEditConfirmMode(event.target.value === 'direct' ? 'direct' : 'confirm')
+                    onChange={(next) =>
+                      setEditConfirmMode(next === 'direct' ? 'direct' : 'confirm')
                     }
-                  >
-                    <option value="direct">授权范围内直接读取</option>
-                    <option value="confirm">每次读取前在 Mindme 确认</option>
-                  </select>
+                    options={[
+                      { value: 'direct', label: '授权范围内直接读取' },
+                      { value: 'confirm', label: '每次读取前在 Mindme 确认' },
+                    ]}
+                  />
                   <label className="field-label" htmlFor={`agent-edit-expiry-${connection.id}`}>
                     有效期
                   </label>
-                  <select
+                  <SelectField
                     id={`agent-edit-expiry-${connection.id}`}
-                    aria-label="编辑连接：有效期"
+                    ariaLabel="编辑连接：有效期"
                     value={editExpiry}
-                    onChange={(event) =>
-                      setEditExpiry(
-                        event.target.value as 'keep' | 'never' | '1' | '7' | '30' | '90',
-                      )
+                    onChange={(next) =>
+                      setEditExpiry(next as 'keep' | 'never' | '1' | '7' | '30' | '90')
                     }
-                  >
-                    <option value="keep">
-                      {connection.expiresAt
-                        ? `保持当前（至 ${date(connection.expiresAt)}）`
-                        : '保持当前（长期有效）'}
-                    </option>
-                    <option value="never">改为长期有效</option>
-                    <option value="1">改为 1 天内有效</option>
-                    <option value="7">改为 7 天内有效</option>
-                    <option value="30">改为 30 天内有效</option>
-                    <option value="90">改为 90 天内有效</option>
-                  </select>
+                    options={[
+                      {
+                        value: 'keep',
+                        label: connection.expiresAt
+                          ? `保持当前（至 ${date(connection.expiresAt)}）`
+                          : '保持当前（长期有效）',
+                      },
+                      { value: 'never', label: '改为长期有效' },
+                      { value: '1', label: '改为 1 天内有效' },
+                      { value: '7', label: '改为 7 天内有效' },
+                      { value: '30', label: '改为 30 天内有效' },
+                      { value: '90', label: '改为 90 天内有效' },
+                    ]}
+                  />
                   <p className="muted small">
                     修改授权范围或读取确认方式会立即生效，并作废该连接待确认的读取和临时读取许可；超出新范围的待确认提案会转为冲突。原凭据继续有效。
                   </p>
@@ -1722,6 +1737,7 @@ export function AgentConnections({
           </div>
         )}
       </section>
+      {markerCatalogOpen && <MarkerCatalogDialog close={() => setMarkerCatalogOpen(false)} />}
     </Dialog>
   )
 }

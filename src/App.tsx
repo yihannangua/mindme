@@ -87,6 +87,7 @@ import { parseXmindContent } from './importers/xmind'
 import { SyncClient, type ConnectionStatus, type SessionInfo } from './sync/client'
 import { MarkerIcon } from './components/MarkerIcon'
 import { Dialog } from './components/Dialog'
+import { SelectField } from './components/SelectField'
 import { ImportDialog } from './workspace/ImportDialog'
 import { Help } from './workspace/Help'
 import { AgentConnections } from './workspace/AgentConnections'
@@ -1529,8 +1530,9 @@ export default function App() {
               <label className="field-label" htmlFor="node-font-family">
                 字体
               </label>
-              <select
+              <SelectField
                 id="node-font-family"
+                ariaLabel="字体"
                 disabled={!node}
                 value={
                   selection.ids.length &&
@@ -1540,54 +1542,52 @@ export default function App() {
                     ? (node?.fontFamily ?? '')
                     : 'mixed'
                 }
-                onChange={(event) =>
+                onChange={(next) =>
                   run({
                     type: 'style-many',
                     nodeIds: selection.ids,
-                    style: { fontFamily: (event.target.value || null) as NodeFont | null },
+                    style: { fontFamily: (next || null) as NodeFont | null },
                   })
                 }
-              >
-                <option value="mixed" disabled>
-                  多种字体
-                </option>
-                <option value="">默认字体</option>
-                <option value="sans">无衬线</option>
-                <option value="serif">衬线</option>
-                <option value="mono">等宽</option>
-              </select>
+                options={[
+                  { value: 'mixed', label: '多种字体', disabled: true },
+                  { value: '', label: '默认字体' },
+                  { value: 'sans', label: '无衬线' },
+                  { value: 'serif', label: '衬线' },
+                  { value: 'mono', label: '等宽' },
+                ]}
+              />
               <label className="field-label" htmlFor="node-font-size">
                 字号
               </label>
-              <select
+              <SelectField
                 id="node-font-size"
+                ariaLabel="字号"
                 disabled={!node}
                 value={
                   selection.ids.length &&
                   selection.ids.every(
                     (id) => (map?.nodes[id]?.fontSize ?? null) === (node?.fontSize ?? null),
                   )
-                    ? (node?.fontSize ?? '')
+                    ? String(node?.fontSize ?? '')
                     : 'mixed'
                 }
-                onChange={(event) =>
+                onChange={(next) =>
                   run({
                     type: 'style-many',
                     nodeIds: selection.ids,
-                    style: { fontSize: event.target.value ? Number(event.target.value) : null },
+                    style: { fontSize: next ? Number(next) : null },
                   })
                 }
-              >
-                <option value="mixed" disabled>
-                  多种字号
-                </option>
-                <option value="">默认字号</option>
-                {Array.from({ length: 39 }, (_, i) => i + 10).map((size) => (
-                  <option key={size} value={size}>
-                    {size} px
-                  </option>
-                ))}
-              </select>
+                options={[
+                  { value: 'mixed', label: '多种字号', disabled: true },
+                  { value: '', label: '默认字号' },
+                  ...Array.from({ length: 39 }, (_, i) => i + 10).map((size) => ({
+                    value: String(size),
+                    label: `${size} px`,
+                  })),
+                ]}
+              />
               <span className="field-label">背景色</span>
               <div className="node-color-controls" role="group" aria-label="节点背景色">
                 {['#ffffff', '#fff0e8', '#fff6cb', '#e3f4e9', '#e3f1fb', '#f1e7f8', '#273b48'].map(
@@ -1861,25 +1861,22 @@ export default function App() {
           <label className="field-label" htmlFor="map-group">
             分组
           </label>
-          <select
+          <SelectField
             id="map-group"
             className="map-group-select"
-            aria-label="移动脑图到分组"
+            ariaLabel="移动脑图到分组"
             value={groupIdForMap(mapGroups, map.id) ?? ''}
-            onChange={(event) => {
-              assignMapGroup(map.id, event.target.value || null)
+            onChange={(next) => {
+              assignMapGroup(map.id, next || null)
               setDialog('')
             }}
-          >
-            <option value="">未分组</option>
-            {[...mapGroups.groups]
-              .sort((a, b) => a.order - b.order || a.name.localeCompare(b.name))
-              .map((group) => (
-                <option key={group.id} value={group.id}>
-                  {group.name}
-                </option>
-              ))}
-          </select>
+            options={[
+              { value: '', label: '未分组' },
+              ...[...mapGroups.groups]
+                .sort((a, b) => a.order - b.order || a.name.localeCompare(b.name))
+                .map((group) => ({ value: group.id, label: group.name })),
+            ]}
+          />
           <div className="menu-actions map-menu-actions">
             <button onClick={() => openDialog('rename')}>重命名脑图</button>
             <button

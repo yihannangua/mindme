@@ -496,6 +496,7 @@ export function AiPanel({
   const [allowTruncated, setAllowTruncated] = useState(false)
   const [wholeConfirm, setWholeConfirm] = useState(false)
   const [branchQuery, setBranchQuery] = useState('')
+  const [branchPickerOpen, setBranchPickerOpen] = useState(false)
   const [input, setInput] = useState('')
   const [streaming, setStreaming] = useState(false)
   const [clockNow, setClockNow] = useState(() => Date.now())
@@ -2391,23 +2392,6 @@ export function AiPanel({
                           <p className="ai-context-summary">当前脑图：《{map.title}》</p>
                           <span className="ai-context-live">已授权 · 可调整</span>
                         </div>
-                        <p className="ai-context-anchor" role="note">
-                          {draft.includeWholeMap ? (
-                            <b>已加入整张脑图；本轮将读取整张脑图。</b>
-                          ) : draft.primaryNodeIds.length > 0 ? (
-                            <>
-                              <b>本次提问基于所选：</b>
-                              {selectedPrimaryLabels.map((label, index) => (
-                                <span key={`${label}-${index}`}>
-                                  {index > 0 ? '、' : ''}《{label}》
-                                </span>
-                              ))}
-                              <span> 及其所有子节点。</span>
-                            </>
-                          ) : (
-                            <b>当前未选中节点：本轮不会附带脑图内容。</b>
-                          )}
-                        </p>
                         <div
                           className="button-row ai-context-actions"
                           role="group"
@@ -2497,54 +2481,74 @@ export function AiPanel({
                             </div>
                           </div>
                         )}
-                        <details className="ai-branch-picker">
-                          <summary>添加其他分支（搜索节点）</summary>
-                          <input
-                            type="search"
-                            aria-label="搜索其他分支节点"
-                            placeholder="输入节点文字搜索当前脑图"
-                            value={branchQuery}
-                            disabled={streaming}
-                            onChange={(event) => setBranchQuery(event.target.value)}
-                          />
-                          {branchQuery.trim() && !branchCandidates.length && (
-                            <p className="muted small">没有匹配的未包含节点。</p>
-                          )}
-                          <ul className="ai-branch-candidates">
-                            {branchCandidates.map((candidate) => {
-                              const pathParts = candidate.path.split(' / ')
-                              const title = pathParts.pop() ?? candidate.path
-                              const ancestor = pathParts.join(' › ')
-                              return (
-                                <li key={candidate.id}>
-                                  <button
-                                    type="button"
-                                    className="ai-branch-candidate"
-                                    aria-label={`添加分支：${candidate.path}`}
-                                    onClick={() => addExtraNode(candidate.id)}
-                                  >
-                                    <span className="ai-branch-candidate-glyph" aria-hidden="true">
-                                      ↳
-                                    </span>
-                                    <span className="ai-branch-candidate-copy">
-                                      <span className="ai-branch-candidate-title">
-                                        {truncateLabel(title, 40)}
-                                      </span>
-                                      {ancestor && (
-                                        <span className="ai-branch-candidate-path">
-                                          {truncateLabel(ancestor, 56)}
+                        <div className={`ai-branch-picker${branchPickerOpen ? ' is-open' : ''}`}>
+                          <button
+                            type="button"
+                            className="ai-branch-toggle"
+                            aria-expanded={branchPickerOpen}
+                            onClick={() => {
+                              setBranchPickerOpen((open) => !open)
+                              setContextManualOpen(true)
+                            }}
+                          >
+                            添加其他分支（搜索节点）
+                          </button>
+                          {branchPickerOpen && (
+                            <>
+                              <input
+                                type="search"
+                                aria-label="搜索其他分支节点"
+                                placeholder="输入节点文字搜索当前脑图"
+                                value={branchQuery}
+                                disabled={streaming}
+                                onChange={(event) => setBranchQuery(event.target.value)}
+                              />
+                              {branchQuery.trim() && !branchCandidates.length && (
+                                <p className="muted small">没有匹配的未包含节点。</p>
+                              )}
+                              <ul className="ai-branch-candidates">
+                                {branchCandidates.map((candidate) => {
+                                  const pathParts = candidate.path.split(' / ')
+                                  const title = pathParts.pop() ?? candidate.path
+                                  const ancestor = pathParts.join(' › ')
+                                  return (
+                                    <li key={candidate.id}>
+                                      <button
+                                        type="button"
+                                        className="ai-branch-candidate"
+                                        aria-label={`添加分支：${candidate.path}`}
+                                        onClick={() => addExtraNode(candidate.id)}
+                                      >
+                                        <span
+                                          className="ai-branch-candidate-glyph"
+                                          aria-hidden="true"
+                                        >
+                                          ↳
                                         </span>
-                                      )}
-                                    </span>
-                                    <span className="ai-branch-candidate-plus" aria-hidden="true">
-                                      ＋
-                                    </span>
-                                  </button>
-                                </li>
-                              )
-                            })}
-                          </ul>
-                        </details>
+                                        <span className="ai-branch-candidate-copy">
+                                          <span className="ai-branch-candidate-title">
+                                            {truncateLabel(title, 40)}
+                                          </span>
+                                          {ancestor && (
+                                            <span className="ai-branch-candidate-path">
+                                              {truncateLabel(ancestor, 56)}
+                                            </span>
+                                          )}
+                                        </span>
+                                        <span
+                                          className="ai-branch-candidate-plus"
+                                          aria-hidden="true"
+                                        >
+                                          ＋
+                                        </span>
+                                      </button>
+                                    </li>
+                                  )
+                                })}
+                              </ul>
+                            </>
+                          )}
+                        </div>
                         {draft.extraNodeIds.length > 0 && (
                           <ul className="ai-extra-list" aria-label="已添加的其他分支">
                             {draft.extraNodeIds.map((id) => (
@@ -2579,12 +2583,6 @@ export function AiPanel({
                           )}
                           {preview && !previewError && (
                             <>
-                              <p>
-                                将发送 <b>{preview.nodeCount}</b> 个节点 ·{' '}
-                                <b>{preview.charCount}</b> 字符 · 估算{' '}
-                                {preview.estimatedContextTokens} tokens / 预算{' '}
-                                {preview.budgetTokens} tokens
-                              </p>
                               {preview.truncated && (
                                 <div className="ai-warning" role="alert">
                                   <b>上下文超出预算，不会静默截断。</b>{' '}
@@ -2608,6 +2606,79 @@ export function AiPanel({
                                 </p>
                               )}
                             </>
+                          )}
+                        </div>
+                        <div className="ai-context-anchor ai-context-confirm" role="note">
+                          {draft.includeWholeMap ? (
+                            <>
+                              <div className="ai-context-confirm-kicker">
+                                <span className="ai-context-confirm-check" aria-hidden="true">
+                                  ✓
+                                </span>
+                                本次提问将读取整张脑图
+                              </div>
+                              <p className="ai-context-confirm-main">《{map.title}》</p>
+                              <p className="ai-context-confirm-sub">
+                                全部 {Object.keys(map.nodes).length} 个节点
+                              </p>
+                            </>
+                          ) : draft.primaryNodeIds.length > 0 ? (
+                            <>
+                              <div className="ai-context-confirm-kicker">
+                                <span className="ai-context-confirm-check" aria-hidden="true">
+                                  ✓
+                                </span>
+                                本次提问基于所选：
+                              </div>
+                              <p className="ai-context-confirm-main">
+                                {selectedPrimaryLabels.map((label, index) => (
+                                  <span key={`${label}-${index}`}>
+                                    {index > 0 ? '、' : ''}《{label}》
+                                  </span>
+                                ))}
+                                <span className="ai-context-confirm-sub"> 及其所有子节点</span>
+                              </p>
+                              {draft.includeAncestors && (
+                                <p className="ai-context-confirm-sub">含上级路径</p>
+                              )}
+                              {draft.extraNodeIds.length > 0 && (
+                                <div className="ai-context-confirm-extras">
+                                  <div className="ai-context-confirm-extras-head">
+                                    <span className="ai-context-confirm-num">
+                                      ＋ {draft.extraNodeIds.length}
+                                    </span>
+                                    另外加入的分支
+                                  </div>
+                                  <ul aria-label="本次额外加入的分支">
+                                    {draft.extraNodeIds.map((id) => (
+                                      <li key={id}>
+                                        <span>{map.nodes[id]?.text ?? id}</span>
+                                        <small>
+                                          {truncateLabel(
+                                            nodePath(map, id).split(' / ').slice(0, -1).join(' › '),
+                                            72,
+                                          )}
+                                        </small>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              )}
+                            </>
+                          ) : (
+                            <p className="ai-context-confirm-main">
+                              当前未选中节点：本轮不会附带脑图内容。
+                            </p>
+                          )}
+                          {preview && !previewError && (
+                            <div className="ai-context-confirm-total">
+                              将发送 <b>{preview.nodeCount}</b> 个节点 · <b>{preview.charCount}</b>{' '}
+                              字符 · 估算 {preview.estimatedContextTokens} tokens / 预算{' '}
+                              {preview.budgetTokens} tokens
+                            </div>
+                          )}
+                          {previewLoading && (
+                            <div className="ai-context-confirm-total">正在计算上下文预览…</div>
                           )}
                         </div>
                       </section>

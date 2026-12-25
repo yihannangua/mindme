@@ -1,5 +1,6 @@
 import { writeFile } from 'node:fs/promises'
 import { expect, test, type BrowserContext } from '@playwright/test'
+import { chooseOption } from './select-helpers'
 const base = process.env.MINDME_TEST_ORIGIN ?? 'http://localhost:8791'
 async function login(context: BrowserContext) {
   const response = await context.request.post(`${base}/auth/dev-login`, {
@@ -29,8 +30,8 @@ test('节点字体、字号和背景跨设备同步并在重新打开后保留',
     await pageA.getByLabel('脑图名称').fill(title)
     await pageA.getByRole('button', { name: '创建脑图', exact: true }).click()
     await pageA.getByRole('button', { name: `节点 ${title}`, exact: true }).click()
-    await pageA.getByLabel('字体', { exact: true }).selectOption('serif')
-    await pageA.getByLabel('字号', { exact: true }).selectOption('30')
+    await chooseOption(pageA, pageA.getByLabel('字体', { exact: true }), '衬线')
+    await chooseOption(pageA, pageA.getByLabel('字号', { exact: true }), '30 px')
     await pageA.getByRole('button', { name: '背景色 #273b48' }).click()
     await expect(pageA.getByRole('button', { name: '已同步', exact: true })).toBeVisible({
       timeout: 20000,
@@ -44,7 +45,7 @@ test('节点字体、字号和背景跨设备同步并在重新打开后保留',
     await expect(root.locator('text.node-label')).toHaveCSS('font-size', '30px')
     await expect(root.locator('rect').first()).toHaveCSS('fill', 'rgb(39, 59, 72)')
     await root.click()
-    await expect(pageB.getByLabel('字体', { exact: true })).toHaveValue('serif')
+    await expect(pageB.getByLabel('字体', { exact: true })).toContainText('衬线')
     await pageB.reload()
     await expect(root.locator('text.node-label')).toHaveCSS('font-size', '30px')
     await expect(root.locator('rect').first()).toHaveCSS('fill', 'rgb(39, 59, 72)')
@@ -522,6 +523,35 @@ test('MCP 连接默认开启并从侧栏打开授权界面', async ({ browser })
     await context.close()
   }
 })
+test('MCP 可设置图标清单显示真实图标与中文名称并支持搜索', async ({ browser }) => {
+  const context = await browser.newContext()
+  try {
+    await login(context)
+    const page = await context.newPage()
+    await page.goto(base)
+    await expect(page.getByRole('button', { name: '已同步', exact: true })).toBeVisible({
+      timeout: 20000,
+    })
+    await page.getByRole('button', { name: 'MCP 连接', exact: true }).click()
+    await page.getByRole('button', { name: /可设置的图标清单/ }).click()
+    const dialog = page.locator('.marker-catalog-dialog')
+    await expect(dialog).toBeVisible()
+    await expect(dialog.getByRole('tab', { name: /符号/ })).toHaveAttribute('aria-selected', 'true')
+    await expect(dialog.locator('.marker-catalog-card')).toHaveCount(26)
+    await expect(dialog.locator('.marker-catalog-glyph svg')).toHaveCount(26)
+    await expect(dialog.locator('.marker-catalog-card').first()).toContainText('加号')
+    await dialog.getByLabel('搜索图标名称或符号').fill('飞机')
+    await expect(dialog.locator('.marker-catalog-card')).toHaveCount(1)
+    await expect(dialog.locator('.marker-catalog-card')).toContainText('飞机')
+    await dialog.getByRole('tab', { name: /表情/ }).click()
+    await expect(dialog.locator('.marker-catalog-card')).toHaveCount(7)
+    await expect(dialog.locator('.marker-catalog-card').first()).toContainText('微笑')
+    await expect(dialog.locator('.marker-catalog-glyph svg')).toHaveCount(7)
+  } finally {
+    await context.close()
+  }
+})
+
 test('MCP 连接指定分支按需搜索：跨脑图、逐字筛选、点选与去重', async ({ browser }) => {
   const context = await browser.newContext()
   try {
@@ -570,10 +600,10 @@ test('MCP 连接指定分支按需搜索：跨脑图、逐字筛选、点选与�
     await page.getByRole('button', { name: 'MCP 连接', exact: true }).click()
     const dialog = page.getByRole('dialog')
     const range = dialog.getByLabel('创建连接：写入范围', { exact: true })
-    await expect(range).toHaveValue('all')
+    await expect(range).toContainText('整图')
     await expect(dialog.getByLabel('创建连接：搜索写入分支', { exact: true })).toHaveCount(0)
     await dialog.getByRole('checkbox', { name: titleA, exact: true }).check()
-    await range.selectOption('branch')
+    await chooseOption(page, range, /^指定分支/)
     const search = dialog.getByLabel('创建连接：搜索写入分支', { exact: true })
     await expect(search).toBeVisible()
 
@@ -615,9 +645,9 @@ test('MCP 连接指定分支按需搜索：跨脑图、逐字筛选、点选与�
     await expect(
       dialog.getByRole('region', { name: '创建连接：写入分支搜索结果区' }),
     ).toContainText('没有找到')
-    await range.selectOption('all')
+    await chooseOption(page, range, /^整图/)
     await expect(search).toHaveCount(0)
-    await range.selectOption('branch')
+    await chooseOption(page, range, /^指定分支/)
     await expect(search).toBeVisible()
   } finally {
     await context.close()
@@ -915,10 +945,10 @@ test('MCP 连接可改范围等设置，越界提案显示为冲突', async ({ b
     await expect(card).toContainText('创建于')
     await card.getByRole('button', { name: '编辑设置', exact: true }).click()
     await expect(card.getByText(/保存为全部脑图后，该连接会自动包含你以后新建的脑图/)).toBeVisible()
-    await card.getByLabel('编辑连接：授权范围').selectOption('specific')
+    await chooseOption(page, card.getByLabel('编辑连接：授权范围'), /^指定脑图/)
     await card.getByRole('checkbox', { name: titleA, exact: true }).check()
-    await card.getByLabel('编辑连接：读取确认方式').selectOption('confirm')
-    await card.getByLabel('编辑连接：有效期').selectOption('7')
+    await chooseOption(page, card.getByLabel('编辑连接：读取确认方式'), '每次读取前在 Mindme 确认')
+    await chooseOption(page, card.getByLabel('编辑连接：有效期'), '改为 7 天内有效')
     await card.getByRole('button', { name: '保存设置', exact: true }).click()
     await expect(card.getByRole('button', { name: '编辑设置', exact: true })).toBeVisible({
       timeout: 20000,
@@ -1135,7 +1165,7 @@ test('MCP 连接分支写入范围：设置、越界拒绝、分支移动暂停�
     await expect(card).toContainText('写入范围：整图')
     await card.getByRole('button', { name: '编辑设置', exact: true }).click()
     await expect(card.getByLabel('编辑连接：搜索写入分支', { exact: true })).toHaveCount(0)
-    await card.getByLabel('编辑连接：写入范围', { exact: true }).selectOption('branch')
+    await chooseOption(page, card.getByLabel('编辑连接：写入范围', { exact: true }), /^指定分支/)
     await card.getByLabel('编辑连接：搜索写入分支', { exact: true }).fill('允许分支')
     const branchResults = card.getByRole('list', { name: '编辑连接：写入分支搜索结果' })
     await expect(branchResults.getByRole('button', { name: /允许分支/ })).toBeVisible()

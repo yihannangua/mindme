@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { readFile } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
 import { expect, test, type BrowserContext, type Locator, type Page } from '@playwright/test'
+import { chooseOption } from './select-helpers'
 import { strToU8, zipSync } from 'fflate'
 
 // 与 playwright.node.config.ts 的 webServer 对应：Node 服务端 + 本地 mock provider。
@@ -370,9 +371,9 @@ test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提�
     await dialog.getByRole('button', { name: '获取模型列表' }).click()
     const modelSelect = dialog.getByRole('combobox', { name: '从已获取的模型列表选择默认模型' })
     await expect(modelSelect).toBeVisible()
-    await modelSelect.selectOption('mock-slow')
+    await chooseOption(page, modelSelect, 'mock-slow')
     await expect(dialog.getByLabel('模型连接默认模型', { exact: true })).toHaveValue('mock-slow')
-    await modelSelect.selectOption('mock-chat')
+    await chooseOption(page, modelSelect, 'mock-chat')
     await expect(dialog.getByLabel('模型连接默认模型', { exact: true })).toHaveValue('mock-chat')
     expect(await dialog.textContent()).not.toContain(e2eApiKey)
     const settingsResponse = await context.request.get(`${base}/api/ai/settings`)
@@ -1651,6 +1652,80 @@ test('阶段2 P1：完整用量历史可查看、导出 CSV 并清理今天以�
       await context.request.get(`${base}/api/ai/usage?limit=1&offset=0`)
     ).json()) as Record<string, any>
     expect(afterUsage.total).toBeLessThanOrEqual(beforeUsage.total)
+  } finally {
+    await context.close()
+  }
+})
+
+test('AI 上下文确认块在底部显示主选区、额外分支与合计', async ({ browser }) => {
+  test.setTimeout(120000)
+  const context = await browser.newContext()
+  try {
+    const login = await context.request.post(`${base}/auth/dev-login`, {
+      headers: { origin: base },
+      data: {},
+    })
+    expect(login.status()).toBe(200)
+    const page = await context.newPage()
+    await page.goto(base)
+    await expect(page.getByRole('button', { name: '已同步', exact: true })).toBeVisible({
+      timeout: 20000,
+    })
+    const title = `上下文确认-${Date.now()}`
+    await page.getByRole('button', { name: '新建脑图', exact: true }).first().click()
+    await page.getByLabel('脑图名称', { exact: true }).fill(title)
+    await page.getByRole('button', { name: '创建脑图', exact: true }).click()
+    await expect(page.getByRole('tab', { name: title, exact: true })).toBeVisible({
+      timeout: 20000,
+    })
+    const root = page.getByRole('button', { name: `节点 ${title}`, exact: true })
+    for (const label of ['想要探索的事', '参加登陆火星计划', '梳理收入与储蓄计划']) {
+      await root.click()
+      await page.keyboard.press('Tab')
+      const fresh = page.getByRole('button', { name: '节点 新主题', exact: true })
+      await expect(fresh).toHaveClass(/selected/)
+      await fresh.dblclick()
+      const editor = page.getByLabel('编辑节点文字', { exact: true })
+      await editor.fill(label)
+      await editor.press('Enter')
+      await expect(page.getByRole('button', { name: `节点 ${label}`, exact: true })).toBeVisible()
+    }
+
+    await page.getByRole('button', { name: '节点 想要探索的事', exact: true }).click()
+    await page.getByRole('button', { name: 'AI 助手', exact: true }).click()
+    const panel = page.getByRole('complementary', { name: 'AI 助手面板' })
+    const confirm = panel.locator('.ai-context-confirm')
+    await expect(confirm).toBeVisible()
+    await expect(confirm).toContainText('本次提问基于所选：')
+    await expect(confirm).toContainText('《想要探索的事》')
+    await expect(confirm).toContainText('及其所有子节点')
+    await expect(confirm).toContainText('将发送')
+    await expect(confirm).toContainText(/个节点/)
+
+    await panel.locator('.ai-branch-toggle').click()
+    const search = panel.getByLabel('搜索其他分支节点', { exact: true })
+    await search.fill('计划')
+    await expect(panel.locator('.ai-branch-candidate')).toHaveCount(2)
+    await panel.locator('.ai-branch-candidate').filter({ hasText: '参加登陆火星计划' }).click()
+    await expect(panel.locator('.ai-branch-toggle')).toHaveAttribute('aria-expanded', 'true')
+    await search.fill('计划')
+    await panel.locator('.ai-branch-candidate').filter({ hasText: '梳理收入与储蓄计划' }).click()
+
+    await expect(confirm).toContainText('另外加入的分支')
+    await expect(confirm).toContainText('参加登陆火星计划')
+    await expect(confirm).toContainText('梳理收入与储蓄计划')
+    await expect(panel.locator('.ai-extra-list li')).toHaveCount(2)
+
+    const order = await panel.evaluate((element) => {
+      const summary = element.querySelector('.ai-context-confirm')
+      const picker = element.querySelector('.ai-branch-picker')
+      return !!(
+        summary &&
+        picker &&
+        summary.getBoundingClientRect().top > picker.getBoundingClientRect().top
+      )
+    })
+    expect(order).toBe(true)
   } finally {
     await context.close()
   }
