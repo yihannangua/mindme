@@ -1874,7 +1874,7 @@ test('阶段3 P2：提示音开关可关闭、刷新后保持，并可重新开�
   }
 })
 
-test('阶段3 P2：大列表虚拟滚动与对话操作菜单键盘', async ({ browser }) => {
+test('阶段3 P2：大列表虚拟滚动', async ({ browser }) => {
   test.setTimeout(120000)
   const suffix = Date.now().toString().slice(-6)
   const oldestTitle = `大列表最末对话-${suffix}`
@@ -1966,27 +1966,8 @@ test('阶段3 P2：大列表虚拟滚动与对话操作菜单键盘', async ({ b
     await more.click()
     const menu = manager.getByRole('menu')
     await expect(menu).toBeVisible()
-    await expect(menu.getByRole('menuitem', { name: '重命名', exact: true })).toBeFocused()
-    await page.keyboard.press('ArrowDown')
-    await expect(menu.getByRole('menuitem', { name: '归档', exact: true })).toBeFocused()
-    await page.keyboard.press('ArrowDown')
-    await expect(menu.getByRole('menuitem', { name: '删除', exact: true })).toBeFocused()
-    await page.keyboard.press('ArrowDown')
-    await expect(menu.getByRole('menuitem', { name: '重命名', exact: true })).toBeFocused()
-    await page.keyboard.press('End')
-    await expect(menu.getByRole('menuitem', { name: '删除', exact: true })).toBeFocused()
-    await page.keyboard.press('Home')
-    await expect(menu.getByRole('menuitem', { name: '重命名', exact: true })).toBeFocused()
     await page.keyboard.press('Escape')
     await expect(menu).toHaveCount(0)
-    await expect(more).toBeFocused()
-    await expect(manager.locator('.ai-conversation-history-list-virtual')).toBeVisible()
-
-    await more.click()
-    await expect(menu).toBeVisible()
-    await page.keyboard.press('Tab')
-    await expect(menu).toHaveCount(0)
-    await expect(more).toBeFocused()
   } finally {
     await context.close()
   }

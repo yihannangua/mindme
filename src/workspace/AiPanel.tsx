@@ -601,8 +601,6 @@ export function AiPanel({
   const [conversationSearch, setConversationSearch] = useState('')
   const [conversationListOpen, setConversationListOpen] = useState(false)
   const [conversationMenuId, setConversationMenuId] = useState<string | null>(null)
-  const conversationMenuRef = useRef<HTMLDivElement | null>(null)
-  const conversationMenuTriggerRef = useRef<HTMLButtonElement | null>(null)
   const conversationListRef = useRef<HTMLDivElement | null>(null)
   const [conversationListScrollTop, setConversationListScrollTop] = useState(0)
   const [conversationListViewportHeight, setConversationListViewportHeight] = useState(0)
@@ -1129,7 +1127,6 @@ export function AiPanel({
       }
       if (conversationMenuId) {
         setConversationMenuId(null)
-        queueMicrotask(() => conversationMenuTriggerRef.current?.focus())
         return
       }
       setConversationListOpen(false)
@@ -1138,11 +1135,6 @@ export function AiPanel({
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [conversationListOpen, conversationMenuId, deleteConfirmId, renameConversationId])
-
-  useEffect(() => {
-    if (!conversationMenuId) return
-    conversationMenuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus()
-  }, [conversationMenuId])
 
   useEffect(() => {
     if (!conversationNotice) return
@@ -2091,11 +2083,11 @@ export function AiPanel({
             aria-haspopup="menu"
             aria-expanded={conversationMenuId === conversation.id}
             disabled={streaming}
-            onClick={(event) => {
-              const opening = conversationMenuId !== conversation.id
-              setConversationMenuId(opening ? conversation.id : null)
+            onClick={() => {
+              setConversationMenuId((current) =>
+                current === conversation.id ? null : conversation.id,
+              )
               setDeleteConfirmId(null)
-              if (opening) conversationMenuTriggerRef.current = event.currentTarget
             }}
           >
             ⋯
@@ -2103,41 +2095,9 @@ export function AiPanel({
         </div>
         {conversationMenuId === conversation.id && (
           <div
-            ref={conversationMenuRef}
             className="ai-conversation-history-menu"
             role="menu"
             aria-label={`对话操作：${conversation.title}`}
-            onKeyDown={(event) => {
-              const items = Array.from(
-                event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
-              )
-              if (items.length === 0) return
-              const current = items.indexOf(document.activeElement as HTMLButtonElement)
-              const focusAt = (index: number) =>
-                items[(index + items.length) % items.length]?.focus()
-              if (event.key === 'ArrowDown') {
-                event.preventDefault()
-                focusAt(current + 1)
-              } else if (event.key === 'ArrowUp') {
-                event.preventDefault()
-                focusAt(current - 1)
-              } else if (event.key === 'Home') {
-                event.preventDefault()
-                focusAt(0)
-              } else if (event.key === 'End') {
-                event.preventDefault()
-                focusAt(items.length - 1)
-              } else if (event.key === 'Escape') {
-                event.preventDefault()
-                event.stopPropagation()
-                setConversationMenuId(null)
-                conversationMenuTriggerRef.current?.focus()
-              } else if (event.key === 'Tab') {
-                event.preventDefault()
-                setConversationMenuId(null)
-                conversationMenuTriggerRef.current?.focus()
-              }
-            }}
           >
             <button
               type="button"
