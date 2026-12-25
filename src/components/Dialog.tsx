@@ -6,12 +6,14 @@ export function Dialog({
   close,
   children,
   size = 'sm',
+  description,
   className,
 }: {
   title: string
   close: () => void
   children: ReactNode
   size?: DialogSize
+  description?: string
   className?: string
 }) {
   const ref = useRef<HTMLDialogElement>(null)
@@ -46,7 +48,10 @@ export function Dialog({
       }}
     >
       <header>
-        <h2>{title}</h2>
+        <div className="dialog-heading">
+          <h2>{title}</h2>
+          {description && <p className="dialog-description">{description}</p>}
+        </div>
         <button aria-label="关闭对话框" onClick={close}>
           <X size={18} />
         </button>

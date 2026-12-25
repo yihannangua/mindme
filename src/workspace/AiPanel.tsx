@@ -1906,6 +1906,7 @@ export function AiPanel({
       <header className="ai-panel-head">
         <div>
           <h2>AI 助手</h2>
+          <p className="ai-panel-subtitle">Mindme AI · 基于当前脑图上下文</p>
         </div>
         <button aria-label="关闭AI 助手面板" onClick={onClose}>
           ×
@@ -2203,6 +2204,7 @@ export function AiPanel({
       {renameConversationId && (
         <Dialog
           title="重命名对话"
+          description="在历史对话里更容易找到"
           close={() => {
             setRenameConversationId(null)
             setError('')
@@ -2385,7 +2387,10 @@ export function AiPanel({
                       <p className="ai-context-summary">独立对话只发送本条对话文字，不读取脑图。</p>
                     ) : map && draft ? (
                       <section className="ai-context" aria-label="上下文选择">
-                        <p className="ai-context-summary">当前脑图：《{map.title}》</p>
+                        <div className="ai-context-head">
+                          <p className="ai-context-summary">当前脑图：《{map.title}》</p>
+                          <span className="ai-context-live">已授权 · 可调整</span>
+                        </div>
                         <p className="ai-context-anchor" role="note">
                           {draft.includeWholeMap ? (
                             <b>已加入整张脑图；本轮将读取整张脑图。</b>
@@ -2403,9 +2408,27 @@ export function AiPanel({
                             <b>当前未选中节点：本轮不会附带脑图内容。</b>
                           )}
                         </p>
-                        <div className="button-row ai-context-actions">
+                        <div
+                          className="button-row ai-context-actions"
+                          role="group"
+                          aria-label="上下文范围"
+                        >
                           <button
                             type="button"
+                            className={
+                              sameIds(draft.primaryNodeIds, selectionIds) &&
+                              !draft.includeAncestors &&
+                              !draft.includeWholeMap &&
+                              draft.extraNodeIds.length === 0
+                                ? 'active'
+                                : ''
+                            }
+                            aria-pressed={
+                              sameIds(draft.primaryNodeIds, selectionIds) &&
+                              !draft.includeAncestors &&
+                              !draft.includeWholeMap &&
+                              draft.extraNodeIds.length === 0
+                            }
                             disabled={
                               streaming ||
                               (sameIds(draft.primaryNodeIds, selectionIds) &&
@@ -2435,6 +2458,7 @@ export function AiPanel({
                           </button>
                           <button
                             type="button"
+                            className={draft.includeWholeMap ? 'active' : ''}
                             aria-pressed={draft.includeWholeMap}
                             disabled={streaming}
                             onClick={() =>
@@ -2487,24 +2511,55 @@ export function AiPanel({
                             <p className="muted small">没有匹配的未包含节点。</p>
                           )}
                           <ul className="ai-branch-candidates">
-                            {branchCandidates.map((candidate) => (
-                              <li key={candidate.id}>
-                                <button type="button" onClick={() => addExtraNode(candidate.id)}>
-                                  + {truncateLabel(candidate.path, 60)}
-                                </button>
-                              </li>
-                            ))}
+                            {branchCandidates.map((candidate) => {
+                              const pathParts = candidate.path.split(' / ')
+                              const title = pathParts.pop() ?? candidate.path
+                              const ancestor = pathParts.join(' › ')
+                              return (
+                                <li key={candidate.id}>
+                                  <button
+                                    type="button"
+                                    className="ai-branch-candidate"
+                                    aria-label={`添加分支：${candidate.path}`}
+                                    onClick={() => addExtraNode(candidate.id)}
+                                  >
+                                    <span className="ai-branch-candidate-glyph" aria-hidden="true">
+                                      ↳
+                                    </span>
+                                    <span className="ai-branch-candidate-copy">
+                                      <span className="ai-branch-candidate-title">
+                                        {truncateLabel(title, 40)}
+                                      </span>
+                                      {ancestor && (
+                                        <span className="ai-branch-candidate-path">
+                                          {truncateLabel(ancestor, 56)}
+                                        </span>
+                                      )}
+                                    </span>
+                                    <span className="ai-branch-candidate-plus" aria-hidden="true">
+                                      ＋
+                                    </span>
+                                  </button>
+                                </li>
+                              )
+                            })}
                           </ul>
                         </details>
                         {draft.extraNodeIds.length > 0 && (
                           <ul className="ai-extra-list" aria-label="已添加的其他分支">
                             {draft.extraNodeIds.map((id) => (
                               <li key={id}>
-                                <span>
-                                  {map.nodes[id] ? truncateLabel(nodePath(map, id), 60) : id}
+                                <span className="ai-extra-copy">
+                                  <span className="ai-extra-title">
+                                    {map.nodes[id]?.text ?? id}
+                                  </span>
+                                  <span className="ai-extra-path">
+                                    {map.nodes[id] ? truncateLabel(nodePath(map, id), 60) : id}
+                                  </span>
                                 </span>
                                 <button
                                   type="button"
+                                  className="ai-extra-remove"
                                   aria-label="移除这个分支"
                                   disabled={streaming}
                                   onClick={() => removeExtraNode(id)}
@@ -2572,7 +2627,7 @@ export function AiPanel({
                     <li key={item.id} className={`ai-message ${item.role}`}>
                       <div className="ai-message-box">
                         <div className="ai-message-head">
-                          <b>{item.role === 'user' ? '你' : 'mindme'}</b>
+                          <b>{item.role === 'user' ? '你' : 'Mindme AI'}</b>
                           {item.role === 'assistant' && item.model && (
                             <span className="muted small">
                               {item.model}

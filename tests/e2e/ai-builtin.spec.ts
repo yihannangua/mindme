@@ -450,7 +450,7 @@ test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提�
     await expect(panel.getByText(/回答依据：修订/)).toBeVisible()
     await expect(panel.getByText(/mock-chat · 思考跟随模型/)).toBeVisible()
     await expect(panel.locator('.ai-message.assistant .ai-message-head b').first()).toHaveText(
-      'mindme',
+      'Mindme AI',
     )
     const firstMarkdown = panel.locator('.ai-message.assistant .ai-markdown').first()
     await expect(firstMarkdown).toContainText('【想要探索的事】')
@@ -495,15 +495,22 @@ test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提�
     await expect(userCopy.locator('svg')).toHaveCount(1)
     await expect(userCopy).toHaveText('')
     const userBox = await userMessage.locator(':scope > .ai-message-box').boundingBox()
+    const userActionsBox = await userMessage
+      .locator(':scope > .ai-message-actions-user')
+      .boundingBox()
     const userCopyBox = await userCopy.boundingBox()
     const answerBox = await answerMessage.locator(':scope > .ai-message-box').boundingBox()
     const answerCopyBox = await answerCopy.boundingBox()
     expect(userBox).not.toBeNull()
+    expect(userActionsBox).not.toBeNull()
     expect(userCopyBox).not.toBeNull()
     expect(answerBox).not.toBeNull()
     expect(answerCopyBox).not.toBeNull()
     expect(userCopyBox!.y).toBeGreaterThanOrEqual(userBox!.y + userBox!.height - 1)
-    expect(Math.abs(userCopyBox!.x - userBox!.x)).toBeLessThan(2)
+    expect(userActionsBox!.x).toBeGreaterThanOrEqual(userBox!.x)
+    expect(
+      Math.abs(userActionsBox!.x + userActionsBox!.width - (userBox!.x + userBox!.width)),
+    ).toBeLessThan(2)
     expect(answerCopyBox!.y).toBeGreaterThanOrEqual(answerBox!.y + answerBox!.height - 1)
     expect(Math.abs(answerCopyBox!.x - answerBox!.x)).toBeLessThan(2)
     // 提问框与回答框之间留出放得下复制按钮的间距。
@@ -1119,21 +1126,13 @@ test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提�
     await expect(m2Dialog.getByLabel('每日调用次数上限')).toHaveValue('100')
     await expect(m2Dialog.getByLabel('单次最大输出 token 上限')).toHaveValue('384000')
     await expect(usageRegion.getByText(/今日已调用 \d+ \/ 100 次/)).toBeVisible()
-    await expect(m2Dialog.getByRole('combobox', { name: '写入策略：修改文字' })).toHaveValue(
-      'confirm',
-    )
-    await expect(m2Dialog.getByRole('combobox', { name: '写入策略：新增节点' })).toHaveValue(
-      'confirm',
-    )
-    await expect(m2Dialog.getByRole('combobox', { name: '写入策略：删除节点' })).toHaveValue(
-      'confirm',
-    )
-    await expect(m2Dialog.getByRole('combobox', { name: '写入策略：移动节点' })).toHaveValue(
-      'confirm',
-    )
-    await expect(m2Dialog.getByRole('combobox', { name: '写入策略：设置图标' })).toHaveValue(
-      'confirm',
-    )
+    for (const label of ['修改文字', '新增节点', '删除节点', '移动节点', '设置图标']) {
+      await expect(
+        m2Dialog
+          .getByRole('group', { name: `写入策略：${label}` })
+          .getByRole('button', { name: '需确认', exact: true }),
+      ).toHaveAttribute('aria-pressed', 'true')
+    }
     await expect(m2Dialog.getByLabel('单次自动写入节点上限')).toHaveValue('500')
     await expect(m2Dialog.getByLabel('每日自动写入节点上限')).toHaveValue('1000')
     await m2Dialog.getByRole('button', { name: '关闭对话框' }).click()
@@ -1167,7 +1166,10 @@ test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提�
     // M2 auto：设置修改文字为自动应用 → 模型 tool_call → 直接应用并记账。
     await panelAfterReload.getByRole('button', { name: '模型设置', exact: true }).click()
     m2Dialog = page.getByRole('dialog')
-    await m2Dialog.getByRole('combobox', { name: '写入策略：修改文字' }).selectOption('auto')
+    await m2Dialog
+      .getByRole('group', { name: '写入策略：修改文字' })
+      .getByRole('button', { name: '自动应用', exact: true })
+      .click()
     await expect(m2Dialog.getByText(/自动应用风险提示/)).toBeVisible()
     await m2Dialog.getByRole('button', { name: '保存写入设置' }).click()
     await expect(m2Dialog.getByText('已保存写入授权与限额')).toBeVisible()
@@ -1187,7 +1189,10 @@ test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提�
     await panelAfterReload.getByRole('button', { name: '模型设置', exact: true }).click()
     m2Dialog = page.getByRole('dialog')
     await expect(m2Dialog.getByText(/今日已用 1 \/ 1000/)).toBeVisible()
-    await m2Dialog.getByRole('combobox', { name: '写入策略：修改文字' }).selectOption('confirm')
+    await m2Dialog
+      .getByRole('group', { name: '写入策略：修改文字' })
+      .getByRole('button', { name: '需确认', exact: true })
+      .click()
     await m2Dialog.getByRole('button', { name: '保存写入设置' }).click()
     await expect(m2Dialog.getByText('已保存写入授权与限额')).toBeVisible()
     await m2Dialog.getByRole('button', { name: '关闭对话框' }).click()
@@ -1211,7 +1216,10 @@ test('AI 助手：模型设置、上下文预览、流式问答与 M2 写入提�
     // M2 off：写入策略「不允许」时服务端拒绝，模型不能越过，界面给出可读提示。
     await panelAfterReload.getByRole('button', { name: '模型设置', exact: true }).click()
     m2Dialog = page.getByRole('dialog')
-    await m2Dialog.getByRole('combobox', { name: '写入策略：修改文字' }).selectOption('off')
+    await m2Dialog
+      .getByRole('group', { name: '写入策略：修改文字' })
+      .getByRole('button', { name: '不允许', exact: true })
+      .click()
     await m2Dialog.getByRole('button', { name: '保存写入设置' }).click()
     await expect(m2Dialog.getByText('已保存写入授权与限额')).toBeVisible()
     await m2Dialog.getByRole('button', { name: '关闭对话框' }).click()

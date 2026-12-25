@@ -216,8 +216,8 @@ function WriteScopeFields({
   }
   return (
     <>
-      <label className="field-label" htmlFor={id}>
-        {prefix}写入范围
+      <label className="field-label agent-write-scope-title" htmlFor={id}>
+        写入范围
       </label>
       <select
         id={id}
@@ -235,7 +235,7 @@ function WriteScopeFields({
       {mode === 'branch' && (
         <>
           <label className="field-label" htmlFor={searchId}>
-            {prefix}搜索可写入分支
+            搜索可写入分支
           </label>
           <input
             id={searchId}
@@ -703,7 +703,12 @@ export function AgentConnections({
 
   if (!enabled)
     return (
-      <Dialog title="MCP 连接（未启用）" close={close} size="lg">
+      <Dialog
+        title="MCP 连接（未启用）"
+        description="按服务器部署说明启用 MCP 连接"
+        close={close}
+        size="lg"
+      >
         <p className="muted">
           MCP 连接当前在服务端未启用。自托管部署默认开启；当前实例可能显式设置了{' '}
           <code>AGENT_READONLY=false</code>，或仍在使用旧版服务端。
@@ -933,7 +938,12 @@ export function AgentConnections({
   const mapTitle = (mapId: string) => maps.find((map) => map.id === mapId)?.title ?? mapId
 
   return (
-    <Dialog title="MCP 连接" close={close} size="lg">
+    <Dialog
+      title="MCP 连接"
+      description="为外部 Agent 配置可访问的内容和可写入的范围"
+      close={close}
+      size="lg"
+    >
       <p className="muted">
         MCP 连接使用独立凭据，只能访问你明确授权的服务端已同步内容。每类写操作可设为
         不允许、需确认或自动；自动操作不逐次确认。连接设置可随时编辑，不共享浏览器会话、 Passkey
@@ -971,173 +981,260 @@ export function AgentConnections({
         </section>
       )}
 
-      <section className="agent-card">
-        <h3>创建连接</h3>
-        <label className="field-label" htmlFor="agent-name">
-          连接名称
-        </label>
-        <input
-          id="agent-name"
-          value={name}
-          placeholder="例如：本机 Pi"
-          onChange={(event) => setName(event.target.value)}
-        />
-        <div className="agent-row">
-          <label className="field-label" htmlFor="agent-client">
-            客户端
-          </label>
-          <select
-            id="agent-client"
-            value={clientType}
-            onChange={(event) => setClientType(event.target.value)}
-          >
-            <option value="pi">Pi Agent</option>
-            <option value="codex">Codex</option>
-            <option value="dsh">DeepSeek Harness</option>
-            <option value="other">其他</option>
-          </select>
-          <label className="field-label" htmlFor="agent-expiry">
-            有效期
-          </label>
-          <select
-            id="agent-expiry"
-            value={expiresInDays}
-            onChange={(event) => setExpiresInDays(event.target.value)}
-          >
-            <option value="">长期有效（可随时撤销）</option>
-            <option value="1">1 天</option>
-            <option value="7">7 天</option>
-            <option value="30">30 天</option>
-            <option value="90">90 天</option>
-          </select>
-        </div>
-        <label className="field-label" htmlFor="agent-scope">
-          授权范围（必须主动选择）
-        </label>
-        <select
-          id="agent-scope"
-          value={scopeMode}
-          onChange={(event) => setScopeMode(event.target.value === 'all' ? 'all' : 'specific')}
-        >
-          <option value="specific">指定脑图</option>
-          <option value="all">全部脑图（包含以后新建的脑图）</option>
-        </select>
-        {scopeMode === 'specific' ? (
-          <div className="agent-map-list" role="group" aria-label="选择授权脑图">
-            {maps.length === 0 && <p className="muted">当前没有可授权的脑图。</p>}
-            {maps.map((map) => (
-              <label key={map.id} className="agent-map-item">
+      <div className="agent-layout">
+        <div className="agent-main">
+          <section className="agent-card agent-create-card">
+            <div className="agent-section-head">
+              <h3>创建连接</h3>
+              <p>给这个 MCP 客户端一条独立、可撤销的访问路径。</p>
+            </div>
+            <section className="agent-subsection">
+              <h4 className="agent-subhead">基本信息</h4>
+              <div className="agent-field-grid agent-field-grid-three">
+                <label className="agent-field" htmlFor="agent-name">
+                  <span className="field-label">连接名称</span>
+                  <input
+                    id="agent-name"
+                    value={name}
+                    placeholder="例如：本机 Pi"
+                    onChange={(event) => setName(event.target.value)}
+                  />
+                </label>
+                <label className="agent-field" htmlFor="agent-client">
+                  <span className="field-label">客户端</span>
+                  <select
+                    id="agent-client"
+                    value={clientType}
+                    onChange={(event) => setClientType(event.target.value)}
+                  >
+                    <option value="pi">Pi Agent</option>
+                    <option value="codex">Codex</option>
+                    <option value="dsh">DeepSeek Harness</option>
+                    <option value="other">其他</option>
+                  </select>
+                </label>
+                <label className="agent-field" htmlFor="agent-expiry">
+                  <span className="field-label">有效期</span>
+                  <select
+                    id="agent-expiry"
+                    value={expiresInDays}
+                    onChange={(event) => setExpiresInDays(event.target.value)}
+                  >
+                    <option value="">长期有效</option>
+                    <option value="1">1 天</option>
+                    <option value="7">7 天</option>
+                    <option value="30">30 天</option>
+                    <option value="90">90 天</option>
+                  </select>
+                </label>
+              </div>
+            </section>
+
+            <section className="agent-subsection">
+              <div className="agent-subhead-row">
+                <h4 className="agent-subhead">授权范围</h4>
+                <span className="agent-required">必选</span>
+                <span className="agent-field-meta">
+                  {scopeMode === 'all' ? '全部脑图' : `${selected.length} / ${maps.length}`}
+                </span>
+              </div>
+              <p className="agent-field-help">选择此连接可以读取的已同步脑图。之后仍可修改范围。</p>
+              <label className="agent-field" htmlFor="agent-scope">
+                <span className="field-label">选择范围</span>
+                <select
+                  id="agent-scope"
+                  value={scopeMode}
+                  onChange={(event) =>
+                    setScopeMode(event.target.value === 'all' ? 'all' : 'specific')
+                  }
+                >
+                  <option value="specific">指定脑图</option>
+                  <option value="all">全部脑图（包含以后新建的脑图）</option>
+                </select>
+              </label>
+              {scopeMode === 'specific' ? (
+                <div className="agent-map-list" role="group" aria-label="选择授权脑图">
+                  {maps.length === 0 && <p className="muted">当前没有可授权的脑图。</p>}
+                  {maps.map((map) => (
+                    <label key={map.id} className="agent-map-item">
+                      <input
+                        type="checkbox"
+                        checked={selected.includes(map.id)}
+                        onChange={(event) =>
+                          setSelected((current) =>
+                            event.target.checked
+                              ? [...current, map.id]
+                              : current.filter((id) => id !== map.id),
+                          )
+                        }
+                      />
+                      {map.title}
+                    </label>
+                  ))}
+                </div>
+              ) : (
+                <p className="agent-field-help">
+                  选择全部脑图后，该连接会自动包含你以后新建的脑图；请确认再继续。
+                </p>
+              )}
+            </section>
+
+            <section className="agent-subsection">
+              <h4 className="agent-subhead">读取确认方式</h4>
+              <div className="agent-option-seg" role="group" aria-label="读取确认方式">
+                <button
+                  type="button"
+                  className={confirmMode === 'confirm' ? 'active' : ''}
+                  aria-pressed={confirmMode === 'confirm'}
+                  onClick={() => setConfirmMode('confirm')}
+                >
+                  每次读取前在 Mindme 确认
+                </button>
+                <button
+                  type="button"
+                  className={confirmMode === 'direct' ? 'active' : ''}
+                  aria-pressed={confirmMode === 'direct'}
+                  onClick={() => setConfirmMode('direct')}
+                >
+                  授权范围内直接读取
+                </button>
+              </div>
+            </section>
+
+            <section className="agent-subsection">
+              <WriteScopeFields
+                maps={maps}
+                scopeMapIds={scopeMode === 'all' ? null : selected}
+                mode={writeScopeMode}
+                onModeChange={setWriteScopeMode}
+                branches={writeScopeBranches}
+                onChange={setWriteScopeBranches}
+                prefix="创建连接："
+              />
+            </section>
+
+            <section className="agent-subsection agent-policy-section">
+              <h4 className="agent-subhead">写入操作授权</h4>
+              <p className="agent-field-meta">每类可随时修改</p>
+              <WritePolicyEditor
+                value={writePolicy}
+                onChange={setWritePolicy}
+                prefix="创建连接："
+              />
+              {writePolicy.delete !== 'off' && (
+                <p className="agent-warning">
+                  删除会移除任意非根节点及其整棵子树，不进入回收站，只能靠历史版本恢复。
+                </p>
+              )}
+              <div className="agent-limit-grid">
+                <label className="agent-field" htmlFor="agent-single-limit">
+                  <span className="field-label">单次最多节点数</span>
+                  <input
+                    id="agent-single-limit"
+                    inputMode="numeric"
+                    placeholder="留空 = 不限"
+                    value={singleLimit}
+                    onChange={(event) => setSingleLimit(event.target.value)}
+                  />
+                </label>
+                <label className="agent-field" htmlFor="agent-daily-limit">
+                  <span className="field-label">每日最多节点数</span>
+                  <input
+                    id="agent-daily-limit"
+                    inputMode="numeric"
+                    placeholder="留空 = 不限"
+                    value={dailyLimit}
+                    onChange={(event) => setDailyLimit(event.target.value)}
+                  />
+                </label>
+              </div>
+              <p className="agent-field-help">
+                五类自动操作共享「受影响节点数」限额（新增按节点数、删除/移动按整棵子树、文字/图标按涉及节点）；留空表示不限。默认
+                500 / 1000。
+              </p>
+            </section>
+
+            <section className="agent-subsection">
+              <details className="agent-marker-help">
+                <summary>
+                  可设置的图标清单（{markerCatalog.categories.length} 类 /{' '}
+                  {markerCatalog.totalValues} 个）
+                </summary>
+                <p className="muted small">{markerCatalog.usage}</p>
+                {markerCatalog.categories.map((category) => (
+                  <p key={category.category} className="muted small">
+                    <b>{category.label}</b>：
+                    {category.values.map((value) => value.label).join('、')}
+                  </p>
+                ))}
+                <p className="muted small">
+                  MCP 连接可通过工具 mindme_get_marker_catalog 获取同一目录。
+                </p>
+              </details>
+              <label className="agent-check">
                 <input
                   type="checkbox"
-                  checked={selected.includes(map.id)}
-                  onChange={(event) =>
-                    setSelected((current) =>
-                      event.target.checked
-                        ? [...current, map.id]
-                        : current.filter((id) => id !== map.id),
-                    )
-                  }
+                  checked={acknowledged}
+                  onChange={(event) => setAcknowledged(event.target.checked)}
                 />
-                {map.title}
+                我了解脑图内容可能进入MCP 连接、对话记录或模型服务，且发送后无法收回。
               </label>
+              <label className="agent-check">
+                <input
+                  type="checkbox"
+                  checked={allowCreateMap}
+                  onChange={(event) => setAllowCreateMap(event.target.checked)}
+                />
+                允许该连接提交创建新脑图提案（需在 Mindme 确认）
+              </label>
+              <p className="agent-field-help">
+                独立于读取与五类写操作授权，默认不允许。经确认创建的新图会自动加入该连接的授权范围，但不会自动获得写入权限。
+              </p>
+            </section>
+
+            <div className="dialog-actions agent-create-actions">
+              <button type="button" onClick={close}>
+                取消
+              </button>
+              <button className="primary" disabled={!csrf} onClick={() => void create()}>
+                创建连接
+              </button>
+            </div>
+          </section>
+        </div>
+
+        <aside className="agent-rail" aria-label="已创建的连接概览">
+          <div className="agent-rail-head">
+            <h3>已创建的连接</h3>
+            <span>{connections.length}</span>
+          </div>
+          {connections.length === 0 && <p className="muted small">还没有创建连接。</p>}
+          <div className="agent-rail-list">
+            {connections.slice(0, 4).map((connection) => (
+              <div className="agent-rail-card" key={connection.id}>
+                <div className="agent-rail-name">
+                  <b>{connection.name}</b>
+                  <span className={`agent-rail-status ${connection.status}`}>
+                    {connection.status === 'active'
+                      ? '有效'
+                      : connection.status === 'expired'
+                        ? '已过期'
+                        : '已撤销'}
+                  </span>
+                </div>
+                <p>{clientLabels[connection.clientType] ?? connection.clientType}</p>
+                <small>{writePolicySummary(connection.writePolicy)}</small>
+              </div>
             ))}
           </div>
-        ) : (
-          <p className="muted">选择全部脑图后，该连接会自动包含你以后新建的脑图；请确认再继续。</p>
-        )}
-        <label className="field-label" htmlFor="agent-confirm">
-          读取确认方式
-        </label>
-        <select
-          id="agent-confirm"
-          value={confirmMode}
-          onChange={(event) =>
-            setConfirmMode(event.target.value === 'direct' ? 'direct' : 'confirm')
-          }
-        >
-          <option value="confirm">每次读取前在 Mindme 确认</option>
-          <option value="direct">授权范围内直接读取</option>
-        </select>
-        <WriteScopeFields
-          maps={maps}
-          scopeMapIds={scopeMode === 'all' ? null : selected}
-          mode={writeScopeMode}
-          onModeChange={setWriteScopeMode}
-          branches={writeScopeBranches}
-          onChange={setWriteScopeBranches}
-          prefix="创建连接："
-        />
-        <label className="agent-check">
-          <input
-            type="checkbox"
-            checked={acknowledged}
-            onChange={(event) => setAcknowledged(event.target.checked)}
-          />
-          我了解脑图内容可能进入MCP 连接、对话记录或模型服务，且发送后无法收回。
-        </label>
-        <p className="field-label">写入操作授权（每类可随时修改）</p>
-        <WritePolicyEditor value={writePolicy} onChange={setWritePolicy} prefix="创建连接：" />
-        {writePolicy.delete !== 'off' && (
-          <p className="agent-warning">
-            删除会移除任意非根节点及其整棵子树，不进入回收站，只能靠历史版本恢复。
-          </p>
-        )}
-        <div className="agent-row">
-          <label className="field-label" htmlFor="agent-single-limit">
-            单次最多节点数
-          </label>
-          <input
-            id="agent-single-limit"
-            inputMode="numeric"
-            placeholder="留空 = 不限"
-            value={singleLimit}
-            onChange={(event) => setSingleLimit(event.target.value)}
-          />
-          <label className="field-label" htmlFor="agent-daily-limit">
-            每日最多节点数
-          </label>
-          <input
-            id="agent-daily-limit"
-            inputMode="numeric"
-            placeholder="留空 = 不限"
-            value={dailyLimit}
-            onChange={(event) => setDailyLimit(event.target.value)}
-          />
-        </div>
-        <p className="muted small">
-          五类自动操作共享「受影响节点数」限额（新增按节点数、删除/移动按整棵子树、文字/图标按涉及节点）；留空表示不限。默认
-          500 / 1000。
-        </p>
-        <details className="agent-marker-help">
-          <summary>
-            可设置的图标清单（{markerCatalog.categories.length} 类 / {markerCatalog.totalValues}{' '}
-            个）
-          </summary>
-          <p className="muted small">{markerCatalog.usage}</p>
-          {markerCatalog.categories.map((category) => (
-            <p key={category.category} className="muted small">
-              <b>{category.label}</b>：{category.values.map((value) => value.label).join('、')}
+          {connections.length > 4 && (
+            <p className="agent-rail-more">
+              还有 {connections.length - 4} 个连接，在下方「连接管理」中查看。
             </p>
-          ))}
-          <p className="muted small">MCP 连接可通过工具 mindme_get_marker_catalog 获取同一目录。</p>
-        </details>
-        <label className="agent-check">
-          <input
-            type="checkbox"
-            checked={allowCreateMap}
-            onChange={(event) => setAllowCreateMap(event.target.checked)}
-          />
-          允许该连接提交创建新脑图提案（需在 Mindme 确认）
-        </label>
-        <p className="muted small">
-          独立于读取与五类写操作授权，默认不允许。经确认创建的新图会自动加入该连接的授权范围，但不会自动获得写入权限。
-        </p>
-        <div className="dialog-actions">
-          <button className="primary" disabled={!csrf} onClick={() => void create()}>
-            创建连接
-          </button>
-        </div>
-      </section>
+          )}
+          <p className="agent-rail-note">在下方「连接管理」中编辑、撤销或清除访问摘要。</p>
+        </aside>
+      </div>
 
       <section className="agent-card">
         <h3>待确认读取（{approvals.length}）</h3>
@@ -1313,7 +1410,7 @@ export function AgentConnections({
         </section>
       )}
       <section className="agent-card">
-        <h3>已创建的连接（{connections.length}）</h3>
+        <h3>连接管理（{connections.length}）</h3>
         {connections.length === 0 && <p className="muted">还没有创建连接。</p>}
         {connections.map((connection) => (
           <div className="agent-connection" key={connection.id}>

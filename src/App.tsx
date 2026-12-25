@@ -1774,7 +1774,11 @@ export default function App() {
         />
       )}
       {['new', 'rename'].includes(dialog) && (
-        <Dialog title={dialog === 'new' ? '新建脑图' : '重命名脑图'} close={() => setDialog('')}>
+        <Dialog
+          title={dialog === 'new' ? '新建脑图' : '重命名脑图'}
+          description="给想法一个起点"
+          close={() => setDialog('')}
+        >
           <form
             onSubmit={(event) => {
               event.preventDefault()
@@ -1814,6 +1818,7 @@ export default function App() {
       {['new-group', 'rename-group'].includes(dialog) && (
         <Dialog
           title={dialog === 'new-group' ? '新建分组' : '重命名分组'}
+          description="让脑图更好找"
           close={() => setDialog('')}
         >
           <form
@@ -1852,7 +1857,7 @@ export default function App() {
         </Dialog>
       )}
       {dialog === 'map-menu' && map && (
-        <Dialog title={map.title} close={() => setDialog('')}>
+        <Dialog title={map.title} description="分组、导出或移入回收站" close={() => setDialog('')}>
           <label className="field-label" htmlFor="map-group">
             分组
           </label>
@@ -1875,7 +1880,7 @@ export default function App() {
                 </option>
               ))}
           </select>
-          <div className="menu-actions">
+          <div className="menu-actions map-menu-actions">
             <button onClick={() => openDialog('rename')}>重命名脑图</button>
             <button
               onClick={() => {
@@ -1901,13 +1906,26 @@ export default function App() {
         </Dialog>
       )}
       {dialog === 'backup' && (
-        <Dialog title="备份与恢复" close={() => setDialog('')} size="md">
+        <Dialog
+          title="备份与恢复"
+          description="导出或导入 JSON 备份"
+          close={() => setDialog('')}
+          size="md"
+        >
           <p className="muted">
             JSON 备份包含节点、标记、折叠与标签状态，并可包含 AI
             对话（含消息、归档状态与上下文选择）；旧版无 AI
             字段的备份仍可导入。不包含历史版本和回收站；恢复时创建新副本。
           </p>
-          <div className="menu-actions">
+          <div className="backup-chips" aria-label="备份包含的内容">
+            <span>节点</span>
+            <span>标记</span>
+            <span>折叠</span>
+            <span>标签状态</span>
+            <span>AI 对话</span>
+          </div>
+          <div className="backup-group-label">导出</div>
+          <div className="menu-actions backup-actions">
             <button disabled={!map} onClick={() => download(true)}>
               <Download size={15} />
               导出当前脑图
@@ -1916,6 +1934,9 @@ export default function App() {
               <Download size={15} />
               导出全空间 · {maps.length} 张脑图
             </button>
+          </div>
+          <div className="backup-group-label">导入</div>
+          <div className="menu-actions backup-actions">
             <button onClick={() => openDialog('import')}>
               <Upload size={15} />
               导入 JSON 备份
@@ -1924,7 +1945,12 @@ export default function App() {
         </Dialog>
       )}
       {dialog === 'history' && map && (
-        <Dialog title="历史版本" close={() => setDialog('')} size="md">
+        <Dialog
+          title="历史版本"
+          description="最多保留 10 个版本 · 恢复前先保存当前内容"
+          close={() => setDialog('')}
+          size="md"
+        >
           <p className="muted">
             连续编辑每 5 分钟保存一个版本，短会话离开时补存，最多保留 10 个。恢复前保存当前内容。
           </p>
@@ -1960,15 +1986,29 @@ export default function App() {
         </Dialog>
       )}
       {dialog === 'restore' && map && (
-        <Dialog title="恢复历史版本" close={() => openDialog('history')} size="md">
+        <Dialog
+          title="恢复历史版本"
+          description="恢复前先预览 · 当前内容会保留为保护版本"
+          close={() => openDialog('history')}
+          size="md"
+        >
           {(() => {
             const version = map.history.find((v) => v.id === deleteId)
             return (
               version && (
                 <>
-                  <p>
-                    {date(version.at)} · {Object.keys(version.content.nodes).length} 个节点
-                  </p>
+                  <div className="restore-summary">
+                    <span className="restore-summary-icon" aria-hidden="true">
+                      ↺
+                    </span>
+                    <div>
+                      <b>
+                        {date(version.at)} · {Object.keys(version.content.nodes).length} 个节点
+                      </b>
+                      <small>{version.content.title}</small>
+                    </div>
+                  </div>
+                  <p className="restore-preview-label">内容预览 · 前 40 个节点</p>
                   <div className="version-preview">
                     {Object.values(version.content.nodes)
                       .slice(0, 40)
@@ -1979,22 +2019,27 @@ export default function App() {
                         </p>
                       ))}
                   </div>
-                  <p className="muted">
+                  <p className="agent-info-note">
                     当前内容会先保存为保护版本。此恢复会作为新的修改参与同步。
                   </p>
-                  <button
-                    className="primary"
-                    onClick={() =>
-                      void guard(async () => {
-                        await appStore.command(map.id, { type: 'restore', versionId: deleteId })
-                        setDialog('')
-                        setSelectedId(null)
-                        requestFit(workspace.activePaneId)
-                      })
-                    }
-                  >
-                    确认恢复此版本
-                  </button>
+                  <div className="dialog-actions">
+                    <button type="button" onClick={() => openDialog('history')}>
+                      取消
+                    </button>
+                    <button
+                      className="primary"
+                      onClick={() =>
+                        void guard(async () => {
+                          await appStore.command(map.id, { type: 'restore', versionId: deleteId })
+                          setDialog('')
+                          setSelectedId(null)
+                          requestFit(workspace.activePaneId)
+                        })
+                      }
+                    >
+                      确认恢复此版本
+                    </button>
+                  </div>
                 </>
               )
             )
@@ -2002,7 +2047,12 @@ export default function App() {
         </Dialog>
       )}
       {dialog === 'trash' && (
-        <Dialog title={`回收站 · ${trash.length}`} close={() => setDialog('')} size="md">
+        <Dialog
+          title={`回收站 · ${trash.length}`}
+          description="删除后保留 30 天，到期自动清理"
+          close={() => setDialog('')}
+          size="md"
+        >
           <p className="muted">删除后保留 30 天，到期自动清理；在永久删除前名称仍占用。</p>
           {trash.length ? (
             trash.map((item) => (
@@ -2046,8 +2096,10 @@ export default function App() {
         </Dialog>
       )}
       {dialog === 'purge' && (
-        <Dialog title="永久删除脑图" close={() => openDialog('trash')}>
-          <p>「{space!.maps[deleteId]?.title}」的节点与历史版本将永久删除，无法恢复。</p>
+        <Dialog title="永久删除脑图" description="这一步无法撤销" close={() => openDialog('trash')}>
+          <p className="danger-confirm-text">
+            「{space!.maps[deleteId]?.title}」的节点与历史版本将永久删除，无法恢复。
+          </p>
           <label className="confirm-check">
             <input
               type="checkbox"
@@ -2074,19 +2126,29 @@ export default function App() {
         </Dialog>
       )}
       {dialog === 'shortcuts' && (
-        <Dialog title="快捷键" close={() => setDialog('')} size="md">
+        <Dialog
+          title="快捷键"
+          description="按任务分组 · 画布聚焦时生效"
+          close={() => setDialog('')}
+          size="md"
+        >
           <p className="muted">
             画布聚焦时使用；侧栏快捷键也可在工具栏操作。文字输入、中文输入法组合和系统文字剪贴板优先处理。
           </p>
-          <div className="shortcuts">
-            {shortcutGroups
-              .flatMap((group) => group.shortcuts)
-              .map(({ key, action }) => (
-                <div key={key}>
-                  <span>{action}</span>
-                  <kbd>{shortcutKey(key, shortcutPlatform())}</kbd>
+          <div className="shortcut-groups">
+            {shortcutGroups.map((group) => (
+              <section className="shortcut-group" key={group.title}>
+                <h3>{group.title}</h3>
+                <div className="shortcut-list">
+                  {group.shortcuts.map(({ key, action }) => (
+                    <div className="shortcut-row" key={key}>
+                      <span>{action}</span>
+                      <kbd>{shortcutKey(key, shortcutPlatform())}</kbd>
+                    </div>
+                  ))}
                 </div>
-              ))}
+              </section>
+            ))}
           </div>
           <button onClick={() => setDialog('help-shortcuts')}>在使用指南中搜索快捷键 →</button>
         </Dialog>
@@ -2114,7 +2176,12 @@ export default function App() {
         />
       )}
       {dialog === 'drafts' && (
-        <Dialog title="冲突草稿" close={() => setDialog('')} size="md">
+        <Dialog
+          title="冲突草稿"
+          description="以下修改没有覆盖云端内容"
+          close={() => setDialog('')}
+          size="md"
+        >
           <p className="muted">以下修改没有覆盖云端内容。请复制需要的文字，再选择保留位置。</p>
           {state.snapshot.drafts.map((draft) => (
             <div className="draft" key={draft.id}>
@@ -2147,7 +2214,9 @@ export default function App() {
       {dialog === 'login' && (
         <Dialog
           title="账号与同步"
+          description="查看同步状态、账号与版本更新"
           size="md"
+          className="account-dialog"
           close={() => {
             setDialog('')
             setRecoveryCodes([])
@@ -2174,13 +2243,15 @@ export default function App() {
                       : '云端尚未配置。当前可在本机编辑、保存和导出备份。')}
             </p>
           </div>
-          <div className="record">
-            <span>本地保存</span>
-            <b>{state.status === 'saved' ? '已完成' : '等待保存'}</b>
-          </div>
-          <div className="record">
-            <span>待确认操作</span>
-            <b>{state.snapshot.outbox.length}</b>
+          <div className="account-stats">
+            <div className="record">
+              <span>本地保存</span>
+              <b>{state.status === 'saved' ? '已完成' : '等待保存'}</b>
+            </div>
+            <div className="record">
+              <span>待确认操作</span>
+              <b>{state.snapshot.outbox.length}</b>
+            </div>
           </div>
           {accountMismatch && (
             <div className="save-error" role="alert">

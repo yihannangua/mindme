@@ -356,7 +356,13 @@ export function AiSettings({ close, csrf, notify }: Props) {
   const formTitle = form?.id ? (adding ? '模型连接已添加' : '编辑模型连接') : '新增模型连接'
 
   return (
-    <Dialog title="AI 助手模型设置" close={close} size="lg" className="ai-settings-dialog">
+    <Dialog
+      title="AI 助手模型设置"
+      description="管理模型连接、写入授权与调用限额"
+      close={close}
+      size="lg"
+      className="ai-settings-dialog"
+    >
       {loadError && (
         <p className="error-message" role="alert">
           {loadError}
@@ -440,7 +446,11 @@ export function AiSettings({ close, csrf, notify }: Props) {
                 </article>
               ))}
               <div className="button-row">
-                <button className="primary" onClick={startCreate} disabled={!settings.configured}>
+                <button
+                  className="ai-add-provider"
+                  onClick={startCreate}
+                  disabled={!settings.configured}
+                >
                   添加模型连接
                 </button>
               </div>
@@ -550,27 +560,35 @@ export function AiSettings({ close, csrf, notify }: Props) {
                 AI 助手的写入策略与MCP 连接完全独立。默认五类都「需确认」。
                 「不允许」由服务端强制拒绝；「自动应用」会在范围、冲突与限额检查通过后直接修改脑图。
               </p>
-              <div className="ai-write-policy-grid">
+              <div className="ai-write-policy-list">
                 {AI_WRITE_OPERATIONS.map((operation) => (
-                  <label key={operation} className="field-label">
-                    {AI_WRITE_OPERATION_LABELS[operation]}
-                    <select
+                  <div key={operation} className="ai-write-policy-item">
+                    <span className="ai-write-policy-label">
+                      {AI_WRITE_OPERATION_LABELS[operation]}
+                    </span>
+                    <div
+                      className="ai-write-policy-seg"
+                      role="group"
                       aria-label={`写入策略：${AI_WRITE_OPERATION_LABELS[operation]}`}
-                      value={writePolicy[operation]}
-                      onChange={(event) =>
-                        setWritePolicy({
-                          ...writePolicy,
-                          [operation]: event.target.value as AiWriteMode,
-                        })
-                      }
                     >
                       {(Object.keys(AI_WRITE_MODE_LABELS) as AiWriteMode[]).map((mode) => (
-                        <option key={mode} value={mode}>
+                        <button
+                          key={mode}
+                          type="button"
+                          className={writePolicy[operation] === mode ? 'active' : ''}
+                          aria-pressed={writePolicy[operation] === mode}
+                          onClick={() =>
+                            setWritePolicy({
+                              ...writePolicy,
+                              [operation]: mode,
+                            })
+                          }
+                        >
                           {AI_WRITE_MODE_LABELS[mode]}
-                        </option>
+                        </button>
                       ))}
-                    </select>
-                  </label>
+                    </div>
+                  </div>
                 ))}
               </div>
               {AI_WRITE_OPERATIONS.some((operation) => writePolicy[operation] === 'auto') && (

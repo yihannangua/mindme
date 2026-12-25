@@ -106,6 +106,7 @@ export function UpdateGuide({
   return (
     <Dialog
       title={`发现新版本 v${latest.version}`}
+      description={`当前页面 v${currentVersion} → GitHub 最新版本 v${latest.version}`}
       close={close}
       className="update-dialog"
       size="md"
