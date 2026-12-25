@@ -2637,6 +2637,47 @@ button.primary:hover {
   justify-content: space-between;
   padding: 3px 0;
 }
+.agent-branch-search {
+  width: 100%;
+}
+.agent-branch-results {
+  margin: 4px 0 12px;
+}
+.agent-branch-results-list {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  max-height: 280px;
+  overflow: auto;
+}
+.agent-branch-results-list li + li {
+  border-top: 1px solid var(--line);
+}
+.agent-branch-result {
+  display: flex;
+  width: 100%;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.agent-branch-result:hover:not(:disabled) {
+  background: rgba(0, 0, 0, 0.04);
+}
+.agent-branch-result:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+.agent-branch-result-text {
+  font-weight: 600;
+}
 .agent-credential {
   border-color: var(--green);
   background: #f4faf7;

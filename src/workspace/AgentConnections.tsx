@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Copy, ShieldCheck, XCircle } from 'lucide-react'
 import { Dialog } from '../components/Dialog'
 import { markerCategoryLabel, markerLabel } from '../persistence/marker-usage'
@@ -95,29 +95,56 @@ function nodeTextPath(map: AgentMapOption, nodeId: string): string | null {
   return node ? null : parts.reverse().join(' / ')
 }
 
-function collectBranchOptions(maps: AgentMapOption[]) {
-  const options: { key: string; mapId: string; nodeId: string; path: string }[] = []
+interface BranchSearchEntry {
+  key: string
+  mapId: string
+  nodeId: string
+  text: string
+  searchText: string
+  index: number
+}
+
+const BRANCH_SEARCH_LIMIT = 30
+
+function branchSearchEntries(maps: AgentMapOption[]): BranchSearchEntry[] {
+  const entries: BranchSearchEntry[] = []
   for (const map of maps) {
-    const visited = new Set<string>()
-    const walk = (nodeId: string, prefix: string[]) => {
-      const node = map.nodes[nodeId]
-      if (!node || visited.has(node.id)) return
-      visited.add(node.id)
-      const pieces = [...prefix, node.text]
-      options.push({
+    for (const node of Object.values(map.nodes)) {
+      entries.push({
         key: `${map.id}:${node.id}`,
         mapId: map.id,
         nodeId: node.id,
-        path: `${map.title} / ${pieces.join(' / ')}`,
+        text: node.text,
+        searchText: node.text.toLowerCase(),
+        index: entries.length,
       })
-      for (const child of Object.values(map.nodes)
-        .filter((candidate) => candidate.parentId === node.id)
-        .sort((a, b) => a.order - b.order))
-        walk(child.id, pieces)
     }
-    walk(map.rootId, [])
   }
-  return options
+  return entries
+}
+
+function matchBranchSearch(entries: BranchSearchEntry[], query: string) {
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  if (!terms.length) return { total: 0, results: [] as BranchSearchEntry[] }
+  const phrase = terms.join(' ')
+  const scored: { entry: BranchSearchEntry; rank: number }[] = []
+  for (const entry of entries) {
+    if (!terms.every((term) => entry.searchText.includes(term))) continue
+    const rank =
+      entry.searchText === phrase
+        ? 0
+        : entry.searchText.startsWith(phrase)
+          ? 1
+          : entry.searchText.includes(phrase)
+            ? 2
+            : 3
+    scored.push({ entry, rank })
+  }
+  scored.sort((a, b) => a.rank - b.rank || a.entry.index - b.entry.index)
+  return {
+    total: scored.length,
+    results: scored.slice(0, BRANCH_SEARCH_LIMIT).map(({ entry }) => entry),
+  }
 }
 
 function writeScopeBranchLabel(maps: AgentMapOption[], branch: WriteScopeBranch) {
@@ -144,12 +171,30 @@ function WriteScopeFields({
   onChange: (branches: WriteScopeBranch[]) => void
   prefix: string
 }) {
-  const allowedMaps =
-    scopeMapIds === null ? maps : maps.filter((map) => scopeMapIds.includes(map.id))
-  const options = collectBranchOptions(allowedMaps)
+  const [query, setQuery] = useState('')
+  const allowedMaps = useMemo(
+    () => (scopeMapIds === null ? maps : maps.filter((map) => scopeMapIds.includes(map.id))),
+    [maps, scopeMapIds],
+  )
+  // 只有真的选择“指定分支”时才读节点；整图模式不做任何节点遍历。
+  const searchEntries = useMemo(
+    () => (mode === 'branch' ? branchSearchEntries(allowedMaps) : []),
+    [allowedMaps, mode],
+  )
+  const matches = useMemo(
+    () => (mode === 'branch' ? matchBranchSearch(searchEntries, query) : { total: 0, results: [] }),
+    [mode, query, searchEntries],
+  )
   const allowedIds = new Set(allowedMaps.map((map) => map.id))
   const outsideCount = branches.filter((branch) => !allowedIds.has(branch.mapId)).length
   const id = `write-scope-${prefix.replace(/[^a-zA-Z0-9_-]/g, '-')}`
+  const searchId = `${id}-search`
+  const resultLabel = (entry: BranchSearchEntry) => {
+    const map = allowedMaps.find((candidate) => candidate.id === entry.mapId)
+    return map
+      ? `${map.title} / ${nodeTextPath(map, entry.nodeId) ?? `${entry.nodeId}（节点不可见）`}`
+      : `${entry.mapId} / ${entry.nodeId}（脑图不可见）`
+  }
   return (
     <>
       <label className="field-label" htmlFor={id}>
@@ -170,28 +215,65 @@ function WriteScopeFields({
       </p>
       {mode === 'branch' && (
         <>
-          <select
-            aria-label={`${prefix}添加写入分支`}
-            value=""
-            onChange={(event) => {
-              const option = options.find((candidate) => candidate.key === event.target.value)
-              if (!option) return
-              if (
-                branches.some(
-                  (branch) => branch.mapId === option.mapId && branch.nodeId === option.nodeId,
-                )
-              )
-                return
-              onChange([...branches, { mapId: option.mapId, nodeId: option.nodeId }])
-            }}
-          >
-            <option value="">选择要授权的写入分支…</option>
-            {options.map((option) => (
-              <option key={option.key} value={option.key}>
-                {option.path}
-              </option>
-            ))}
-          </select>
+          <label className="field-label" htmlFor={searchId}>
+            {prefix}搜索可写入分支
+          </label>
+          <input
+            id={searchId}
+            className="agent-branch-search"
+            type="search"
+            value={query}
+            placeholder="输入节点文字，如：差旅"
+            autoComplete="off"
+            aria-label={`${prefix}搜索写入分支`}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+          <p className="muted small">
+            只在当前授权脑图内搜索。每输入一个字就筛选节点，点击结果添加分支；可继续搜索并添加多个。
+          </p>
+          {query.trim() !== '' && (
+            <div
+              className="agent-branch-results"
+              role="region"
+              aria-label={`${prefix}写入分支搜索结果区`}
+            >
+              <p className="muted small" role="status">
+                {matches.total === 0
+                  ? '没有找到包含该文字的节点，换个词试试'
+                  : matches.total > matches.results.length
+                    ? `找到 ${matches.total} 个节点，显示前 ${matches.results.length} 个，继续输入缩小范围`
+                    : `找到 ${matches.total} 个节点`}
+              </p>
+              {matches.results.length > 0 && (
+                <ul className="agent-branch-results-list" aria-label={`${prefix}写入分支搜索结果`}>
+                  {matches.results.map((entry) => {
+                    const selected = branches.some(
+                      (branch) => branch.mapId === entry.mapId && branch.nodeId === entry.nodeId,
+                    )
+                    const path = resultLabel(entry)
+                    return (
+                      <li key={entry.key}>
+                        <button
+                          type="button"
+                          className="agent-branch-result"
+                          disabled={selected}
+                          aria-label={`选择写入分支：${entry.text}（${path}）${selected ? '，已选' : ''}`}
+                          onClick={() => {
+                            if (selected) return
+                            onChange([...branches, { mapId: entry.mapId, nodeId: entry.nodeId }])
+                          }}
+                        >
+                          <span className="agent-branch-result-text">{entry.text}</span>
+                          <span className="muted small">{path}</span>
+                          {selected && <span className="muted small">已选</span>}
+                        </button>
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+            </div>
+          )}
           {branches.length === 0 && (
             <p className="muted small">尚未选择写入分支；指定分支时必须至少选择一个。</p>
           )}

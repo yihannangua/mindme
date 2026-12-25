@@ -522,6 +522,102 @@ test('MCP 连接默认开启并从侧栏打开授权界面', async ({ browser })
     await context.close()
   }
 })
+test('MCP 连接指定分支按需搜索：跨脑图、逐字筛选、点选与去重', async ({ browser }) => {
+  const context = await browser.newContext()
+  try {
+    const session = await login(context)
+    const headers = { origin: base, 'X-CSRF-Token': session.csrf }
+    const sync = (since: number, operations: unknown[]) =>
+      context.request.post(`${base}/api/sync`, {
+        headers,
+        data: { schemaVersion: 1, since, operations },
+      })
+    const initial = await (await sync(0, [])).json()
+    const { createMap, makeNode } = await import('../../src/domain/model')
+    const { diffSpace } = await import('../../src/domain/operations')
+    const now = Date.now()
+    const token = String(now)
+    const titleA = `写分支搜索-${token}`
+    const titleB = `写分支搜索B-${token}`
+    let space = createMap(initial.space, titleA, { now, id: () => crypto.randomUUID() })
+    const mapA = Object.values(space.maps).find((candidate) => candidate.title === titleA)!
+    const buy = crypto.randomUUID()
+    const budget = crypto.randomUUID()
+    space.maps[mapA.id].nodes[buy] = makeNode(buy, mapA.rootId, `苹果${token}采购`, 0)
+    space.maps[mapA.id].nodes[budget] = makeNode(budget, mapA.rootId, `苹果${token}采购预算`, 1)
+    space = createMap(space, titleB, { now: now + 1, id: () => crypto.randomUUID() })
+    const mapB = Object.values(space.maps).find((candidate) => candidate.title === titleB)!
+    const sell = crypto.randomUUID()
+    space.maps[mapB.id].nodes[sell] = makeNode(sell, mapB.rootId, `苹果${token}销售`, 0)
+    const created = await sync(initial.seq, [
+      {
+        schemaVersion: 1,
+        opId: crypto.randomUUID(),
+        stamp: { deviceId: crypto.randomUUID(), deviceSeq: 1, at: now, uncertainty: 0 },
+        baseRevision: initial.seq,
+        state: 'pending',
+        attempts: 0,
+        changes: diffSpace(initial.space, space),
+      },
+    ])
+    expect(created.status()).toBe(200)
+
+    const page = await context.newPage()
+    await page.goto(base)
+    await expect(page.getByRole('button', { name: '已同步', exact: true })).toBeVisible({
+      timeout: 20000,
+    })
+    await page.getByRole('button', { name: 'MCP 连接', exact: true }).click()
+    const dialog = page.getByRole('dialog')
+    const range = dialog.getByLabel('创建连接：写入范围', { exact: true })
+    await expect(range).toHaveValue('all')
+    await expect(dialog.getByLabel('创建连接：搜索写入分支', { exact: true })).toHaveCount(0)
+    await dialog.getByRole('checkbox', { name: titleA, exact: true }).check()
+    await range.selectOption('branch')
+    const search = dialog.getByLabel('创建连接：搜索写入分支', { exact: true })
+    await expect(search).toBeVisible()
+
+    await search.fill(`苹果${token}`)
+    const results = dialog.getByRole('list', { name: '创建连接：写入分支搜索结果' })
+    await expect(results.getByRole('button')).toHaveCount(2)
+    await expect(results.getByRole('button', { name: new RegExp(`苹果${token}销售`) })).toHaveCount(
+      0,
+    )
+    await dialog.getByRole('checkbox', { name: titleB, exact: true }).check()
+    await expect(results.getByRole('button')).toHaveCount(3)
+    await search.fill(`苹果${token}采`)
+    await expect(results.getByRole('button')).toHaveCount(2)
+
+    const pick = results.getByRole('button', {
+      name: new RegExp(`选择写入分支：苹果${token}采购（`),
+    })
+    await pick.click()
+    await expect(
+      dialog.getByRole('list', { name: '创建连接：已选写入分支' }).locator('li'),
+    ).toHaveCount(1)
+    await expect(pick).toBeDisabled()
+
+    await search.fill('销售')
+    const pickB = results.getByRole('button', {
+      name: new RegExp(`选择写入分支：苹果${token}销售（`),
+    })
+    await pickB.click()
+    await expect(
+      dialog.getByRole('list', { name: '创建连接：已选写入分支' }).locator('li'),
+    ).toHaveCount(2)
+
+    await search.fill(`并无此节点文字${token}`)
+    await expect(
+      dialog.getByRole('region', { name: '创建连接：写入分支搜索结果区' }),
+    ).toContainText('没有找到')
+    await range.selectOption('all')
+    await expect(search).toHaveCount(0)
+    await range.selectOption('branch')
+    await expect(search).toBeVisible()
+  } finally {
+    await context.close()
+  }
+})
 
 test('MCP 连接一次新增整棵树，在审批页级联取消分支后应用', async ({ browser }) => {
   const context = await browser.newContext()
@@ -1030,10 +1126,15 @@ test('MCP 连接分支写入范围：设置、越界拒绝、分支移动暂停�
     await expect(card).toBeVisible({ timeout: 20000 })
     await expect(card).toContainText('写入范围：整图')
     await card.getByRole('button', { name: '编辑设置', exact: true }).click()
+    await expect(card.getByLabel('编辑连接：搜索写入分支', { exact: true })).toHaveCount(0)
     await card.getByLabel('编辑连接：写入范围', { exact: true }).selectOption('branch')
-    await card
-      .getByLabel('编辑连接：添加写入分支', { exact: true })
-      .selectOption(`${map.id}:${branchId}`)
+    await card.getByLabel('编辑连接：搜索写入分支', { exact: true }).fill('允许分支')
+    const branchResults = card.getByRole('list', { name: '编辑连接：写入分支搜索结果' })
+    await expect(branchResults.getByRole('button', { name: /允许分支/ })).toBeVisible()
+    await branchResults.getByRole('button', { name: /允许分支/ }).click()
+    await expect(card.getByRole('list', { name: '编辑连接：已选写入分支' })).toContainText(
+      '允许分支',
+    )
     await card.getByRole('button', { name: '保存设置', exact: true }).click()
     await expect(card.getByRole('button', { name: '编辑设置', exact: true })).toBeVisible({
       timeout: 20000,
