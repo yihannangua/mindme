@@ -1194,54 +1194,30 @@ export class AgentService {
           }
         }
       }
-      // 未编辑时直接使用提案创建时的快照（含 before/parentText），
-      // 只有用户改写内容时才重新校验并生成新快照。
       let ops = existing.ops
       if (body.decision === 'apply' && body.ops !== undefined) {
         if (isCreate) {
           ops = normalizeCreateMapOps(state, existing, body.ops)
         } else {
+          // 审批页会回传展开后的逐节点操作。先确认整份原提案仍未被外部修改，
+          // 再按本次勾选/改写后的顺序重新生成快照，不能把旧快照套到新的操作序列上。
+          const stale = conflicts(state, existing)
+          if (stale) {
+            if (!this.store.claimProposal(id, now))
+              return {
+                status: 409,
+                body: { error: '提案已处理或已过期', code: 'PROPOSAL_UNAVAILABLE' },
+              }
+            this.store.finishProposal(id, 'conflict', null, now, stale)
+            return {
+              status: 409,
+              body: { error: stale, code: 'PROPOSAL_CONFLICT' },
+            }
+          }
           // 审批页回传的是展开后的逐节点操作，数量按新增节点预算单独放宽。
-          const edited = normalizeOps(state, existing.mapId, body.ops, {
+          ops = normalizeOps(state, existing.mapId, body.ops, {
             maxOps: PROPOSAL_LIMITS.newNodes + PROPOSAL_LIMITS.ops,
           }).ops
-          ops = edited.map((op) => {
-            if (op.type === 'text') {
-              const stored = existing.ops.find(
-                (candidate) => candidate.type === 'text' && candidate.nodeId === op.nodeId,
-              )
-              return stored && stored.type === 'text' ? { ...op, before: stored.before } : op
-            }
-            if (op.type === 'add') {
-              const stored =
-                existing.ops.find(
-                  (candidate) =>
-                    candidate.type === 'add' &&
-                    candidate.nodeId !== undefined &&
-                    candidate.nodeId === op.nodeId,
-                ) ??
-                existing.ops.find(
-                  (candidate) => candidate.type === 'add' && candidate.parentId === op.parentId,
-                )
-              return stored && stored.type === 'add' ? { ...op, parentText: stored.parentText } : op
-            }
-            if (op.type === 'delete' || op.type === 'move') {
-              // 删除与移动由用户只选择是否包含，内容仍用服务端创建时的快照做冲突判断。
-              return (
-                existing.ops.find(
-                  (candidate) => candidate.type === op.type && candidate.nodeId === op.nodeId,
-                ) ?? op
-              )
-            }
-            return (
-              existing.ops.find(
-                (candidate) =>
-                  candidate.type === 'marker' &&
-                  candidate.nodeId === op.nodeId &&
-                  candidate.category === op.category,
-              ) ?? op
-            )
-          })
         }
       }
       let connection: AgentConnection | null = null

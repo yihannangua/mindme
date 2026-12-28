@@ -19,6 +19,7 @@ import {
   type MarkerCategory,
   type MindMap,
   type Operation,
+  type Space,
 } from '../../src/domain/types'
 import { loadState } from '../../shared/state'
 import { isValidWritableMarker } from '../../shared/marker-catalog'
@@ -170,6 +171,91 @@ function subtreeFingerprint(map: MindMap, nodeId: string) {
   }
 }
 
+interface ProposalApplyContext {
+  /** 同一批新增节点共用递增 order；移动进某个父节点后清掉该父节点缓存。 */
+  nextOrder: Map<string, number>
+}
+
+function nextProposalOrder(map: MindMap, parentId: string, context: ProposalApplyContext) {
+  let next = context.nextOrder.get(parentId)
+  if (next === undefined) {
+    let max = Number.NEGATIVE_INFINITY
+    for (const sibling of Object.values(map.nodes))
+      if (sibling.parentId === parentId) max = Math.max(max, sibling.order)
+    next = Number.isFinite(max) ? max + 1 : 1
+  }
+  context.nextOrder.set(parentId, next + 1)
+  return next
+}
+
+/**
+ * 校验并执行一项已规范化操作。创建校验、应用前冲突重检与真正应用共用同一套顺序语义，
+ * 避免同批前序操作改变子树指纹或同级列表后被误判为冲突。
+ */
+function applyProposalOp(
+  space: Space,
+  map: MindMap,
+  op: ProposalOp,
+  context: ProposalApplyContext,
+): string | null {
+  if (op.type === 'text') {
+    const node = map.nodes[op.nodeId]
+    if (!node) return '目标节点已不存在'
+    if (node.text !== op.before) return '目标节点文字已被修改'
+    if (node.id === map.rootId) {
+      if (
+        Object.values(space.maps).some(
+          (candidate) => candidate.id !== map.id && nameKey(candidate.title) === nameKey(op.text),
+        )
+      )
+        return '名称已被使用（包含回收站）'
+      map.title = op.text
+    }
+    node.text = op.text
+    return null
+  }
+  if (op.type === 'delete') {
+    const node = map.nodes[op.nodeId]
+    if (!node) return '删除目标节点已不存在'
+    const fingerprint = subtreeFingerprint(map, node.id)
+    if (fingerprint.count !== op.subtreeCount || fingerprint.hash !== op.subtreeHash)
+      return '删除目标或子树内容已变化'
+    for (const id of subtree(map, node.id)) delete map.nodes[id]
+    return null
+  }
+  if (op.type === 'move') {
+    const reason = applyMove(map, op)
+    if (!reason) context.nextOrder.delete(op.parentId)
+    return reason
+  }
+  if (op.type === 'marker') {
+    const node = map.nodes[op.nodeId]
+    if (!node) return '目标节点已不存在'
+    if ((node.markers[op.category] ?? null) !== op.before) return '目标节点的图标已变化'
+    if (op.value === null) delete node.markers[op.category]
+    else node.markers[op.category] = op.value
+    return null
+  }
+  const parent = map.nodes[op.parentId]
+  if (!parent) return '目标父节点已不存在'
+  if (parent.text !== op.parentText) return '目标父节点文字已被修改'
+  let nodeId = op.nodeId
+  if (nodeId === undefined) {
+    do nodeId = crypto.randomUUID()
+    while (map.nodes[nodeId])
+  } else if (!safeId(nodeId) || map.nodes[nodeId]) {
+    return '新增节点标识冲突'
+  }
+  if (Object.keys(map.nodes).length + 1 > LIMITS.nodes) return '脑图节点数已达上限'
+  map.nodes[nodeId] = makeNode(
+    nodeId,
+    parent.id,
+    op.text,
+    nextProposalOrder(map, parent.id, context),
+  )
+  return null
+}
+
 /**
  * 校验提案操作并记录必要上下文（父节点文字、原文字、路径、子树快照、同级列表）。
  * 只基于当前服务端已同步状态，不信任调用方给出的 before/after。
@@ -184,8 +270,15 @@ export function normalizeOps(
   const maxNewNodes = options.maxNewNodes ?? PROPOSAL_LIMITS.newNodes
   if (!Array.isArray(raw) || raw.length < 1 || raw.length > maxOps)
     invalid(`提案需包含 1–${maxOps} 项操作`)
-  const map = state.space.maps[mapId]
-  if (!map || map.deletedAt !== null) throw new ProposalError('not_found', '目标脑图不存在或不可见')
+  const originalMap = state.space.maps[mapId]
+  if (!originalMap || originalMap.deletedAt !== null)
+    throw new ProposalError('not_found', '目标脑图不存在或不可见')
+  const map = structuredClone(originalMap)
+  const applyContext: ProposalApplyContext = { nextOrder: new Map() }
+  const advance = (op: ProposalOp) => {
+    const reason = applyProposalOp(state.space, map, op, applyContext)
+    if (reason) invalid(reason)
+  }
   const seenText = new Set<string>()
   const seenMarker = new Set<string>()
   const ops: ProposalOp[] = []
@@ -235,6 +328,7 @@ export function normalizeOps(
       parentText: parent.text,
       path: parent.path,
     })
+    advance(ops[ops.length - 1]!)
     return { id: nodeId, text, path }
   }
 
@@ -291,6 +385,7 @@ export function normalizeOps(
         before: node.text,
         path: nodePath(map, node.id),
       })
+      advance(ops[ops.length - 1]!)
       continue
     }
     if (item.type === 'delete') {
@@ -310,6 +405,7 @@ export function normalizeOps(
         subtreeHash: fingerprint.hash,
         subtreeSample: fingerprint.sample,
       })
+      advance(ops[ops.length - 1]!)
       continue
     }
     if (item.type === 'move') {
@@ -350,6 +446,7 @@ export function normalizeOps(
         targetPath: nodePath(map, parent.id),
         subtreeCount: subtree(map, node.id).length,
       })
+      advance(ops[ops.length - 1]!)
       continue
     }
     if (item.type === 'marker') {
@@ -378,11 +475,31 @@ export function normalizeOps(
         value,
         before,
       })
+      advance(ops[ops.length - 1]!)
       continue
     }
     invalid('只允许新增节点、修改文字、删除、移动或设置图标')
   }
+  pruneAnnotations(map)
   return { map, ops }
+}
+
+/** 将已规范化的操作还原为调用方可提交的原始操作形态，用于按新顺序重新生成快照。 */
+export function proposalOpsToRaw(ops: ProposalOp[]): unknown[] {
+  return ops.map((op) => {
+    if (op.type === 'text') return { type: 'text', nodeId: op.nodeId, text: op.text }
+    if (op.type === 'add')
+      return {
+        type: 'add',
+        ...(op.nodeId === undefined ? {} : { nodeId: op.nodeId }),
+        parentId: op.parentId,
+        text: op.text,
+      }
+    if (op.type === 'delete') return { type: 'delete', nodeId: op.nodeId }
+    if (op.type === 'move')
+      return { type: 'move', nodeId: op.nodeId, parentId: op.parentId, index: op.index }
+    return { type: 'marker', nodeId: op.nodeId, category: op.category, value: op.value }
+  })
 }
 
 export interface CreateMapProposalDraft {
@@ -681,60 +798,13 @@ export function conflicts(
   state: ServerState,
   proposal: { mapId: string; ops: ProposalOp[] },
 ): string | null {
-  const map = state.space.maps[proposal.mapId]
-  if (!map || map.deletedAt !== null) return '目标脑图已不存在或已移入回收站'
-  const newIds = new Set(
-    proposal.ops.flatMap((op) => (op.type === 'add' && op.nodeId ? [op.nodeId] : [])),
-  )
+  const initialMap = state.space.maps[proposal.mapId]
+  if (!initialMap || initialMap.deletedAt !== null) return '目标脑图已不存在或已移入回收站'
+  const map = structuredClone(initialMap)
+  const applyContext: ProposalApplyContext = { nextOrder: new Map() }
   for (const op of proposal.ops) {
-    if (op.type === 'text') {
-      const node = map.nodes[op.nodeId]
-      if (!node) return '目标节点已不存在'
-      if (node.text !== op.before) return '目标节点文字已被修改'
-      continue
-    }
-    if (op.type === 'delete') {
-      const node = map.nodes[op.nodeId]
-      if (!node) return '删除目标节点已不存在'
-      const fingerprint = subtreeFingerprint(map, node.id)
-      if (fingerprint.count !== op.subtreeCount || fingerprint.hash !== op.subtreeHash)
-        return '删除目标或子树内容已变化'
-      continue
-    }
-    if (op.type === 'move') {
-      const node = map.nodes[op.nodeId]
-      if (!node) return '移动目标节点已不存在'
-      if (node.parentId !== op.fromParentId) return '移动目标父节点已变化'
-      if (
-        children(map, op.fromParentId)
-          .map((entry) => entry.id)
-          .join('\u0000') !== op.sourceSiblings.join('\u0000')
-      )
-        return '移动前的同级列表已变化'
-      if (op.parentId !== op.fromParentId) {
-        const parent = map.nodes[op.parentId]
-        if (!parent) return '目标父节点已不存在'
-        if (subtree(map, node.id).includes(op.parentId)) return '不能移动到自身或后代'
-        if (
-          children(map, op.parentId)
-            .map((entry) => entry.id)
-            .join('\u0000') !== op.targetSiblings.join('\u0000')
-        )
-          return '目标父节点的同级列表已变化'
-      }
-      continue
-    }
-    if (op.type === 'marker') {
-      const node = map.nodes[op.nodeId]
-      if (!node) return '目标节点已不存在'
-      if ((node.markers[op.category] ?? null) !== op.before) return '目标节点的图标已变化'
-      continue
-    }
-    // 同一提案中新创建的父节点在应用前还不在 map 中，不需要做历史文字比对。
-    if (newIds.has(op.parentId)) continue
-    const parent = map.nodes[op.parentId]
-    if (!parent) return '目标父节点已不存在'
-    if (parent.text !== op.parentText) return '目标父节点文字已被修改'
+    const reason = applyProposalOp(state.space, map, op, applyContext)
+    if (reason) return reason
   }
   return null
 }
@@ -826,61 +896,10 @@ export function applyProposal(input: {
   })
   nextMap.history = trimHistorySnapshots(nextMap.history, Object.keys(nextMap.nodes).length)
 
-  const nextOrder = new Map<string, number>()
-  const orderFor = (parentId: string) => {
-    let next = nextOrder.get(parentId)
-    if (next === undefined) {
-      let max = Number.NEGATIVE_INFINITY
-      for (const sibling of Object.values(nextMap.nodes))
-        if (sibling.parentId === parentId) max = Math.max(max, sibling.order)
-      next = Number.isFinite(max) ? max + 1 : 1
-    }
-    nextOrder.set(parentId, next + 1)
-    return next
-  }
-
+  const applyContext: ProposalApplyContext = { nextOrder: new Map() }
   for (const op of input.ops) {
-    if (op.type === 'text') {
-      const node = nextMap.nodes[op.nodeId]
-      if (!node) return { ok: false, reason: '目标节点已不存在' }
-      node.text = op.text
-      continue
-    }
-    if (op.type === 'delete') {
-      if (!nextMap.nodes[op.nodeId]) return { ok: false, reason: '删除目标节点已不存在' }
-      const fingerprint = subtreeFingerprint(nextMap, op.nodeId)
-      if (fingerprint.count !== op.subtreeCount || fingerprint.hash !== op.subtreeHash)
-        return { ok: false, reason: '删除目标或子树内容已变化' }
-      for (const id of subtree(nextMap, op.nodeId)) delete nextMap.nodes[id]
-      continue
-    }
-    if (op.type === 'move') {
-      const reason = applyMove(nextMap, op)
-      if (reason) return { ok: false, reason }
-      continue
-    }
-    if (op.type === 'marker') {
-      const node = nextMap.nodes[op.nodeId]
-      if (!node) return { ok: false, reason: '目标节点已不存在' }
-      if ((node.markers[op.category] ?? null) !== op.before)
-        return { ok: false, reason: '目标节点的图标已变化' }
-      if (op.value === null) delete node.markers[op.category]
-      else node.markers[op.category] = op.value
-      continue
-    }
-    const parent = nextMap.nodes[op.parentId]
-    if (!parent) return { ok: false, reason: '目标父节点已不存在' }
-    let nodeId = op.nodeId
-    if (nodeId === undefined) {
-      do nodeId = crypto.randomUUID()
-      while (nextMap.nodes[nodeId])
-    } else if (!safeId(nodeId) || nextMap.nodes[nodeId]) {
-      return { ok: false, reason: '新增节点标识冲突' }
-    }
-    if (Object.keys(nextMap.nodes).length + 1 > LIMITS.nodes)
-      return { ok: false, reason: '脑图节点数已达上限' }
-    const node = makeNode(nodeId, parent.id, op.text, orderFor(parent.id))
-    nextMap.nodes[nodeId] = node
+    const reason = applyProposalOp(nextSpace, nextMap, op, applyContext)
+    if (reason) return { ok: false, reason }
   }
 
   pruneAnnotations(nextMap)

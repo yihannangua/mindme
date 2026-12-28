@@ -1714,6 +1714,121 @@ describe('AI 助手上下文预览与流式问答', () => {
     }
   })
 
+  it('M2 同批先移出子树成员再删除原父节点，按顺序确认后正常应用', async () => {
+    let tool: Record<string, unknown> | null = null
+    const f = await ready({
+      chat: (_body, response) => writeToolStream(response, tool!),
+    })
+    const selection = { ...f.seeded.selection, includeWholeMap: true }
+    const state = loadState(f.app.database.sql)
+    const rootId = state.space.maps[f.seeded.mapA]!.rootId
+    const built = buildContext(state, selection, {
+      ...aiTokenBudget('', 'mock-chat'),
+      budgetTokens: 20000,
+    })
+    tool = {
+      summary: '把机票明细移出后再删除出差预算',
+      ops: [
+        {
+          type: 'move',
+          node: aliasForNode(built.aliases, 'grand-a'),
+          parent: aliasForNode(built.aliases, rootId),
+          index: 0,
+        },
+        { type: 'delete', node: aliasForNode(built.aliases, 'child-a') },
+      ],
+    }
+    const response = await f.post(
+      '/api/ai/turns',
+      {
+        requestId: 'm2-move-delete-order',
+        providerId: f.providerId,
+        model: 'mock-chat',
+        messages: [{ role: 'user', content: '移出机票明细并删掉原父节点' }],
+        context: selection,
+        expectedSeq: state.seq,
+      },
+      f.auth.cookie,
+      f.auth.csrf,
+    )
+    expect(response.status).toBe(200)
+    const events = await sseEvents(response)
+    const proposal = events.find((event) => event.type === 'proposal')?.proposal as Record<
+      string,
+      any
+    >
+    expect(proposal.ops.map((op: any) => op.type)).toEqual(['move', 'delete'])
+    const confirmed = await f.post(
+      `/api/ai/proposals/${proposal.id}/decision`,
+      { decision: 'confirm', expectedVersion: proposal.version },
+      f.auth.cookie,
+      f.auth.csrf,
+    )
+    expect(confirmed.status).toBe(200)
+    const map = loadState(f.app.database.sql).space.maps[f.seeded.mapA]
+    expect(map.nodes['child-a']).toBeUndefined()
+    expect(map.nodes['grand-a'].parentId).toBe(map.rootId)
+  })
+
+  it('M2 编辑改字后，同批后续新增操作会按新文字重算快照', async () => {
+    let tool: Record<string, unknown> | null = null
+    const f = await ready({
+      chat: (_body, response) => writeToolStream(response, tool!),
+    })
+    const selection = { ...f.seeded.selection, includeWholeMap: true }
+    const state = loadState(f.app.database.sql)
+    const built = buildContext(state, selection, {
+      ...aiTokenBudget('', 'mock-chat'),
+      budgetTokens: 20000,
+    })
+    tool = {
+      summary: '改文字并新增子项',
+      ops: [
+        { type: 'text', node: aliasForNode(built.aliases, 'child-a'), text: '第一版预算' },
+        { type: 'add', parent: aliasForNode(built.aliases, 'child-a'), text: '新增的预算项' },
+      ],
+    }
+    const response = await f.post(
+      '/api/ai/turns',
+      {
+        requestId: 'm2-edit-renormalize',
+        providerId: f.providerId,
+        model: 'mock-chat',
+        messages: [{ role: 'user', content: '改预算并新增子项' }],
+        context: selection,
+        expectedSeq: state.seq,
+      },
+      f.auth.cookie,
+      f.auth.csrf,
+    )
+    expect(response.status).toBe(200)
+    const events = await sseEvents(response)
+    const proposal = events.find((event) => event.type === 'proposal')?.proposal as Record<
+      string,
+      any
+    >
+    expect(proposal.ops.map((op: any) => op.type)).toEqual(['text', 'add'])
+    const edited = await f.post(
+      `/api/ai/proposals/${proposal.id}/edit`,
+      { version: proposal.version, edits: [{ index: 0, text: '编辑后的第二版预算' }] },
+      f.auth.cookie,
+      f.auth.csrf,
+    )
+    expect(edited.status).toBe(200)
+    const editedProposal = (await edited.json()) as Record<string, any>
+    expect(editedProposal.proposal.ops[0].text).toBe('编辑后的第二版预算')
+    const confirmed = await f.post(
+      `/api/ai/proposals/${proposal.id}/decision`,
+      { decision: 'confirm', expectedVersion: editedProposal.proposal.version },
+      f.auth.cookie,
+      f.auth.csrf,
+    )
+    expect(confirmed.status).toBe(200)
+    const map = loadState(f.app.database.sql).space.maps[f.seeded.mapA]
+    expect(map.nodes['child-a'].text).toBe('编辑后的第二版预算')
+    expect(Object.values(map.nodes).some((node) => node.text === '新增的预算项')).toBe(true)
+  })
+
   it('M2 范围：模型引用上下文未知别名或其他脑图节点 id 会被拒绝，不建提案', async () => {
     let tool: Record<string, unknown> = {
       summary: '越界修改',
