@@ -44,6 +44,8 @@ import {
   affectedNodeCount,
   applyProposal,
   conflicts,
+  normalizeOps,
+  proposalOpsToRaw,
 } from '../agent/proposals'
 import type { PersonalSpace } from '../space'
 import {
@@ -1530,11 +1532,23 @@ export class AiService {
         proposal: toAiProposalView(updated),
       })
     }
-    let ops
+    let ops: ReturnType<typeof normalizeOps>['ops']
     try {
       ops = applyAiProposalEdits(existing.ops, { edits: body.edits, remove: body.remove })
     } catch (error) {
       if (error instanceof AiWriteError) throw new AiApiError(error.code, error.message, 400)
+      throw error
+    }
+    try {
+      // 改字或移除新增节点会改变同批后续操作依赖的路径、同级列表或子树指纹，必须按新批次重算。
+      ops = normalizeOps(state, existing.mapId, proposalOpsToRaw(ops)).ops
+    } catch (error) {
+      if (error instanceof ProposalError)
+        throw new AiApiError(
+          'AI_WRITE_INVALID',
+          `编辑后的提案未通过服务端校验：${error.message}`,
+          400,
+        )
       throw error
     }
     const scopeError = aiWriteScopeError(state, existing.mapId, ops, existing.allowedNodeIds)

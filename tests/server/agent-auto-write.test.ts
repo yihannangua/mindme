@@ -455,6 +455,148 @@ describe('MCP 连接按操作写入策略', () => {
     expect(map.nodes[maps.thirdId].parentId).toBe(maps.childId)
   })
 
+  it('同批先移出子树成员再删除原父节点，按顺序应用且不误报冲突', async () => {
+    const { app, connect, post, propose, maps } = await fixture()
+    const created = await connect({
+      writePolicy: policy({ move: 'confirm', delete: 'confirm' }),
+    })
+    const proposed = await propose(created.body.credential as string, 'req-move-delete-order', [
+      { type: 'move', nodeId: maps.grandId, parentId: maps.secondId, index: 0 },
+      { type: 'delete', nodeId: maps.childId },
+    ])
+    expect(proposed.status).toBe(201)
+    const { proposalId } = (await proposed.json()) as { proposalId: string }
+    const applied = await post(
+      `/api/agent/proposals/${proposalId}/decision`,
+      {
+        decision: 'apply',
+        ops: [
+          { type: 'move', nodeId: maps.grandId, parentId: maps.secondId, index: 0 },
+          { type: 'delete', nodeId: maps.childId },
+        ],
+      },
+      created.auth,
+    )
+    expect(applied.status).toBe(200)
+    const map = loadState(app.database.sql).space.maps[maps.mapId]
+    expect(map.nodes[maps.childId]).toBeUndefined()
+    expect(map.nodes[maps.grandId]?.parentId).toBe(maps.secondId)
+  })
+
+  it('同批先移出后代再删除原父节点在自动写入路径也按顺序生效', async () => {
+    const { app, connect, propose, maps } = await fixture()
+    const created = await connect({ writePolicy: policy({ move: 'auto', delete: 'auto' }) })
+    const proposed = await propose(created.body.credential as string, 'req-auto-order', [
+      { type: 'move', nodeId: maps.grandId, parentId: maps.secondId, index: 0 },
+      { type: 'delete', nodeId: maps.childId },
+    ])
+    expect(proposed.status).toBe(200)
+    const map = loadState(app.database.sql).space.maps[maps.mapId]
+    expect(map.nodes[maps.childId]).toBeUndefined()
+    expect(map.nodes[maps.grandId]?.parentId).toBe(maps.secondId)
+  })
+
+  it('同批顺序快照仍能发现外部对后续删除子树的修改', async () => {
+    const { app, connect, post, propose, changeOtherDevice, maps } = await fixture()
+    const created = await connect({
+      writePolicy: policy({ move: 'confirm', delete: 'confirm' }),
+    })
+    const proposed = await propose(created.body.credential as string, 'req-order-conflict', [
+      { type: 'move', nodeId: maps.grandId, parentId: maps.secondId, index: 0 },
+      { type: 'delete', nodeId: maps.childId },
+    ])
+    expect(proposed.status).toBe(201)
+    const { proposalId } = (await proposed.json()) as { proposalId: string }
+    changeOtherDevice({ type: 'add', nodeId: maps.childId, kind: 'child', text: '外部新增' })
+    const denied = await post(
+      `/api/agent/proposals/${proposalId}/decision`,
+      { decision: 'apply' },
+      created.auth,
+    )
+    expect(denied.status).toBe(409)
+    const map = loadState(app.database.sql).space.maps[maps.mapId]
+    expect(map.nodes[maps.childId]).toBeDefined()
+    expect(map.nodes[maps.grandId].parentId).toBe(maps.childId)
+    expect(Object.values(map.nodes).some((node) => node.text === '外部新增')).toBe(true)
+  })
+
+  it('审批页取消同批前序移动后，只按剩余删除重新校验并应用', async () => {
+    const { app, connect, post, propose, maps } = await fixture()
+    const created = await connect({
+      writePolicy: policy({ move: 'confirm', delete: 'confirm' }),
+    })
+    const proposed = await propose(created.body.credential as string, 'req-move-delete-subset', [
+      { type: 'move', nodeId: maps.grandId, parentId: maps.secondId, index: 0 },
+      { type: 'delete', nodeId: maps.childId },
+    ])
+    expect(proposed.status).toBe(201)
+    const { proposalId } = (await proposed.json()) as { proposalId: string }
+    const applied = await post(
+      `/api/agent/proposals/${proposalId}/decision`,
+      { decision: 'apply', ops: [{ type: 'delete', nodeId: maps.childId }] },
+      created.auth,
+    )
+    expect(applied.status).toBe(200)
+    const map = loadState(app.database.sql).space.maps[maps.mapId]
+    expect(map.nodes[maps.childId]).toBeUndefined()
+    expect(map.nodes[maps.grandId]).toBeUndefined()
+  })
+
+  it('同批连续同级移动按更新后的同级列表校验', async () => {
+    const { app, connect, post, propose, maps } = await fixture()
+    const created = await connect({ writePolicy: policy({ move: 'confirm' }) })
+    const proposed = await propose(created.body.credential as string, 'req-two-moves', [
+      { type: 'move', nodeId: maps.secondId, parentId: maps.rootId, index: 0 },
+      { type: 'move', nodeId: maps.thirdId, parentId: maps.rootId, index: 1 },
+    ])
+    expect(proposed.status).toBe(201)
+    const { proposalId } = (await proposed.json()) as { proposalId: string }
+    const applied = await post(
+      `/api/agent/proposals/${proposalId}/decision`,
+      { decision: 'apply' },
+      created.auth,
+    )
+    expect(applied.status).toBe(200)
+    const map = loadState(app.database.sql).space.maps[maps.mapId]
+    expect(
+      Object.values(map.nodes)
+        .filter((node) => node.parentId === maps.rootId)
+        .sort((left, right) => left.order - right.order)
+        .map((node) => node.id),
+    ).toEqual([maps.secondId, maps.thirdId, maps.childId])
+  })
+
+  it('修改中心主题文字会同步更新脑图标题', async () => {
+    const { app, connect, post, propose, maps } = await fixture()
+    const created = await connect({ writePolicy: policy({ text: 'confirm' }) })
+    const title = `改名后的脑图-${Date.now()}`
+    const proposed = await propose(created.body.credential as string, 'req-root-text', [
+      { type: 'text', nodeId: maps.rootId, text: title },
+    ])
+    expect(proposed.status).toBe(201)
+    const { proposalId } = (await proposed.json()) as { proposalId: string }
+    const applied = await post(
+      `/api/agent/proposals/${proposalId}/decision`,
+      { decision: 'apply' },
+      created.auth,
+    )
+    expect(applied.status).toBe(200)
+    const map = loadState(app.database.sql).space.maps[maps.mapId]
+    expect(map.title).toBe(title)
+    expect(map.nodes[maps.rootId].text).toBe(title)
+  })
+
+  it('同批删除原父节点后再操作其子节点，在创建提案时即拒绝', async () => {
+    const { connect, propose, maps } = await fixture()
+    const created = await connect({ writePolicy: policy({ delete: 'confirm', text: 'confirm' }) })
+    const denied = await propose(created.body.credential as string, 'req-delete-then-text', [
+      { type: 'delete', nodeId: maps.childId },
+      { type: 'text', nodeId: maps.grandId, text: '已随父节点删除' },
+    ])
+    expect(denied.status).toBe(404)
+    expect(((await denied.json()) as { code?: string }).code).toBe('NOT_FOUND')
+  })
+
   it('图标支持设置、替换、清除；旧值/非法值被拒绝；确认型冲突', async () => {
     const { app, connect, post, propose, changeOtherDevice, maps } = await fixture()
     const created = await connect({ writePolicy: policy({ marker: 'auto' }) })

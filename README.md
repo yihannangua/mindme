@@ -1,6 +1,6 @@
 # mindme
 
-支持离线编辑与实时同步的自托管脑图应用，当前版本为 **1.3.1**。前端可独立在本地使用；需要跨设备同步时，可部署 Node.js、SQLite 和 WebSocket 后端，并使用 Passkey 登录。
+支持离线编辑与实时同步的自托管脑图应用，当前版本为 **1.3.2**。前端可独立在本地使用；需要跨设备同步时，可部署 Node.js、SQLite 和 WebSocket 后端，并使用 Passkey 登录。
 
 ![mindme 演示脑图](docs/images/editor.png)
 
@@ -90,7 +90,7 @@ MINDME_AGENT_URL=http://127.0.0.1:3180 MINDME_AGENT_TOKEN=mmr_... npm run agent:
 
 完整的分步配置、两种接入方式、验证步骤、排错和可复制给安装 Agent 的提示词见 [MCP 客户端配置指南](docs/MCP客户端配置指南.md)。
 
-`mindme_propose_changes` 支持五类写操作：`add` 挂到已有父节点，`text` 修改已有节点文字，`add_tree` 用 `parentId` 加递归的 `nodes: [{ text, children? }]` 一次提交一整棵树（同级按数组顺序），`delete` 删除一个非根节点及其整棵子树，`move` 用 `{ nodeId, parentId, index }` 改父节点并设置最终同级位置（0 起，不含画布自由坐标），`marker` 用 `{ nodeId, category, value }` 设置/替换图标（`value: null` 清除）。连接把某类操作设为「自动」时，纯自动的请求直接应用并返回 `applied`；否则生成待确认提案。
+`mindme_propose_changes` 支持五类写操作：`add` 挂到已有父节点，`text` 修改已有节点文字，`add_tree` 用 `parentId` 加递归的 `nodes: [{ text, children? }]` 一次提交一整棵树（同级按数组顺序），`delete` 删除一个非根节点及其整棵子树，`move` 用 `{ nodeId, parentId, index }` 改父节点并设置最终同级位置（0 起，不含画布自由坐标），`marker` 用 `{ nodeId, category, value }` 设置/替换图标（`value: null` 清除）。同一提案里的 `ops` 按数组顺序依次校验与应用，后序操作基于前序操作后的状态；引用已被前序删除的目标会在创建提案时被拒绝。连接把某类操作设为「自动」时，纯自动的请求直接应用并返回 `applied`；否则生成待确认提案。
 
 图标必须先通过 MCP 工具 `mindme_get_marker_catalog` 获取当前目录（9 类 93 个可见值、中文标签、用法与版本），再使用其中的 `category` 和 `value`。目录由共享的 `MARKERS` 与标签数据生成，不另维护一份手工清单。单份确认型提案最多新增 500 个节点、树最多 32 层。
 

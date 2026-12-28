@@ -769,6 +769,142 @@ test('MCP 连接一次新增整棵树，在审批页级联取消分支后应用'
   }
 })
 
+test('MCP 审核同批先移出子节点再删原父节点，应用后保留移出的子树', async ({ browser }) => {
+  const context = await browser.newContext()
+  try {
+    const session = await login(context)
+    const headers = { origin: base, 'X-CSRF-Token': session.csrf }
+    const sync = (since: number, operations: unknown[]) =>
+      context.request.post(`${base}/api/sync`, {
+        headers,
+        data: { schemaVersion: 1, since, operations },
+      })
+    const initial = (await (await sync(0, [])).json()) as any
+    const { createMap } = await import('../../src/domain/model')
+    const { diffSpace } = await import('../../src/domain/operations')
+    const { execute } = await import('../../src/domain/commands')
+    const now = Date.now()
+    const mapName = `审核顺序-${now}`
+    const space0 = createMap(initial.space, mapName, { now, id: () => crypto.randomUUID() })
+    const mapId = Object.keys(space0.maps).find((id) => !initial.space.maps[id])!
+    const rootId = space0.maps[mapId].rootId
+    let parentId = ''
+    let keptId = ''
+    let targetId = ''
+    let space = execute(
+      space0,
+      mapId,
+      { type: 'add', nodeId: rootId, kind: 'child', text: '原父节点' },
+      {
+        now: now + 1,
+        id: () => {
+          parentId = crypto.randomUUID()
+          return parentId
+        },
+      },
+    ).space
+    space = execute(
+      space,
+      mapId,
+      { type: 'add', nodeId: parentId, kind: 'child', text: '要保留的子节点' },
+      {
+        now: now + 2,
+        id: () => {
+          keptId = crypto.randomUUID()
+          return keptId
+        },
+      },
+    ).space
+    space = execute(
+      space,
+      mapId,
+      { type: 'add', nodeId: rootId, kind: 'child', text: '目标父节点' },
+      {
+        now: now + 3,
+        id: () => {
+          targetId = crypto.randomUUID()
+          return targetId
+        },
+      },
+    ).space
+    const created = await sync(initial.seq, [
+      {
+        schemaVersion: 1,
+        opId: crypto.randomUUID(),
+        stamp: { deviceId: crypto.randomUUID(), deviceSeq: 1, at: now, uncertainty: 0 },
+        baseRevision: initial.seq,
+        state: 'pending',
+        attempts: 0,
+        changes: diffSpace(initial.space, space),
+      },
+    ])
+    expect(created.status()).toBe(200)
+    const connection = await context.request.post(`${base}/api/agent/connections`, {
+      headers,
+      data: {
+        name: 'E2E 顺序提案',
+        clientType: 'other',
+        scopeMode: 'specific',
+        mapIds: [mapId],
+        confirmMode: 'direct',
+        expiresInDays: null,
+        acknowledgeExternal: true,
+        writeScopeMode: 'all',
+        writePolicy: { text: 'off', add: 'off', delete: 'confirm', move: 'confirm', marker: 'off' },
+        writeLimits: { singleNodes: 500, dailyNodes: 1000 },
+      },
+    })
+    expect(connection.status()).toBe(201)
+    const { credential } = (await connection.json()) as { credential: string }
+
+    const page = await context.newPage()
+    await page.goto(base)
+    await page.getByRole('navigation').getByRole('button', { name: mapName, exact: true }).click()
+    await expect(page.getByRole('button', { name: `节点 ${mapName}`, exact: true })).toBeVisible({
+      timeout: 20000,
+    })
+    await expect(page.getByRole('button', { name: '已同步', exact: true })).toBeVisible({
+      timeout: 20000,
+    })
+    await page.getByRole('button', { name: 'MCP 连接', exact: true }).click()
+    await expect(page.getByRole('heading', { name: '待确认提案（0）', exact: true })).toBeVisible()
+    const proposed = await context.request.post(`${base}/api/agent/propose`, {
+      headers: { authorization: `Bearer ${credential}` },
+      data: {
+        apiVersion: 1,
+        requestId: `req-e2e-move-delete-${now}`,
+        action: 'mindme_propose_changes',
+        params: {
+          mapId,
+          summary: '先移出子节点，再删除原父节点',
+          ops: [
+            { type: 'move', nodeId: keptId, parentId: targetId, index: 0 },
+            { type: 'delete', nodeId: parentId },
+          ],
+        },
+      },
+    })
+    expect(proposed.status()).toBe(201)
+    await expect(page.getByRole('heading', { name: '待确认提案（1）', exact: true })).toBeVisible({
+      timeout: 15000,
+    })
+    const proposal = page.locator('.agent-proposal').filter({ hasText: mapName })
+    await proposal.getByRole('button', { name: '应用提案', exact: true }).click()
+    await expect(page.getByRole('heading', { name: '待确认提案（0）', exact: true })).toBeVisible({
+      timeout: 10000,
+    })
+    await page.getByRole('button', { name: '关闭对话框' }).click()
+    await expect(
+      page.getByRole('button', { name: '节点 要保留的子节点', exact: true }),
+    ).toBeVisible({
+      timeout: 10000,
+    })
+    await expect(page.getByRole('button', { name: '节点 原父节点', exact: true })).toHaveCount(0)
+  } finally {
+    await context.close()
+  }
+})
+
 test('MCP 连接的写操作授权可在授权后编辑，并按 auto 策略直接新增', async ({ browser }) => {
   const context = await browser.newContext()
   try {
