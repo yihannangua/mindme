@@ -33,7 +33,7 @@ test('发现新版本时显示提示，打开部署指南并复制 Agent 部署�
     dialog.getByRole('heading', { name: '发现新版本 v1.3.4', exact: true }),
   ).toBeVisible()
   await expect(
-    dialog.getByRole('link', { name: /在 GitHub 查看 v1\.3\.3 Release/ }),
+    dialog.getByRole('link', { name: /在 GitHub 查看 v1\.3\.4 Release/ }),
   ).toHaveAttribute('href', latestRelease.html_url)
   await expect(dialog.getByRole('tab', { name: '服务器部署', exact: true })).toHaveAttribute(
     'aria-selected',
@@ -46,7 +46,7 @@ test('发现新版本时显示提示，打开部署指南并复制 Agent 部署�
   await expect(dialog.getByText('npm run build:server', { exact: false })).toBeVisible()
   await dialog.getByRole('tab', { name: '交给 Agent', exact: true }).click()
   const prompt = dialog.getByLabel('Agent 部署指令')
-  await expect(prompt).toHaveValue(/v1\.3\.3/)
+  await expect(prompt).toHaveValue(/v1\.3\.4/)
   await expect(prompt).toHaveValue(/https:\/\/github\.com\/yihannangua\/mindme/)
   await expect(prompt).toHaveValue(/不要重置数据库/)
   await dialog.getByRole('button', { name: '复制部署指令', exact: true }).click()
